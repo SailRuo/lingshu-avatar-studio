@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildMouthField,
+  deformMouthPoint,
   deformMouthPositions,
+  mouthAperture,
+  mouthApertureEnvelope,
   type MouthControl,
   type MouthShape,
 } from '../../src/services/render/mouthDeform'
@@ -228,6 +231,36 @@ describe('mouth deformation field', () => {
     expect(checked).toBeGreaterThan(0)
   })
 
+  it('lifts the corners into a smile and drops them into a frown', () => {
+    const smile = deform(shape({ smile: 1 }))
+    const frown = deform(shape({ smile: -1 }))
+    let checked = 0
+    for (let i = 0; i < smile.weights.corner.length; i += 1) {
+      if (smile.weights.corner[i] < 0.2) continue
+      const smileDy = smile.out[i * 2 + 1] - smile.base[i * 2 + 1]
+      const frownDy = frown.out[i * 2 + 1] - frown.base[i * 2 + 1]
+      expect(smileDy).toBeLessThan(0)
+      expect(frownDy).toBeGreaterThan(0)
+      checked += 1
+    }
+    expect(checked).toBeGreaterThan(0)
+  })
+
+  it('keeps the smile off the lip centre', () => {
+    // A smile is a corner motion; if the whole mouth lifted, the lips would
+    // detach from the face instead of bending into a smile.
+    const smile = deform(shape({ smile: 1 }))
+    const middle = Math.floor(COLS / 2)
+    let checked = 0
+    for (let j = 0; j < ROWS; j += 1) {
+      const i = j * COLS + middle
+      if (smile.weights.corner[i] > 0.01) continue
+      expect(smile.out[i * 2 + 1]).toBeCloseTo(smile.base[i * 2 + 1], 5)
+      checked += 1
+    }
+    expect(checked).toBeGreaterThan(0)
+  })
+
   it('leaves the grid untouched outside of the mouth', () => {
     const built = field()
     const out = new Float32Array(built.base.length)
@@ -242,5 +275,75 @@ describe('mouth deformation field', () => {
       }
     }
     expect(moved).toBeGreaterThan(0)
+  })
+
+  it('moves a point with the same field the mesh uses', () => {
+    const built = field()
+    const out = new Float32Array(built.base.length)
+    const open = shape({ openness: 0.7, width: 0.4, roundness: 0.2, teeth: 0.5 })
+    deformMouthPositions(built.base, built.weights, CONTROL, open, out)
+    for (let i = 0; i < built.weights.upper.length; i += 1) {
+      const moved = deformMouthPoint(CONTROL, built.base[i * 2], built.base[i * 2 + 1], open)
+      expect(moved.x).toBeCloseTo(out[i * 2], 4)
+      expect(moved.y).toBeCloseTo(out[i * 2 + 1], 4)
+    }
+  })
+})
+
+function pointInPolygon(point: { x: number; y: number }, polygon: { x: number; y: number }[]): boolean {
+  let inside = false
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i, i += 1) {
+    const a = polygon[i]
+    const b = polygon[j]
+    if (a.y > point.y !== b.y > point.y) {
+      const t = (point.y - a.y) / (b.y - a.y)
+      if (point.x < a.x + t * (b.x - a.x)) inside = !inside
+    }
+  }
+  return inside
+}
+
+describe('mouth aperture geometry', () => {
+  it('derives the aperture from the lip control points', () => {
+    const aperture = mouthAperture(CONTROL)
+    expect(aperture.center.x).toBeCloseTo(100, 6)
+    expect(aperture.center.y).toBeCloseTo(50, 6)
+    // 60px wide mouth, 24px high: 0.30 and 0.12 of that, but never degenerate.
+    expect(aperture.radiusX).toBeCloseTo(18, 4)
+    expect(aperture.radiusY).toBeCloseTo(2.88, 4)
+  })
+
+  it('covers the opening for every shape the visemes can produce', () => {
+    const envelope = mouthApertureEnvelope(CONTROL)
+    expect(envelope.length).toBeGreaterThanOrEqual(48)
+    const aperture = mouthAperture(CONTROL)
+    const shapes: MouthShape[] = [
+      shape({ openness: 1, teeth: 1 }),
+      shape({ openness: 1, width: 1 }),
+      shape({ openness: 1, width: 0.62, teeth: 0.25 }),
+      shape({ openness: 1, width: -1, roundness: 1 }),
+      shape({ openness: 0.4, width: 0.38, teeth: 1 }),
+    ]
+    for (const input of shapes) {
+      for (let i = 0; i < 48; i += 1) {
+        const angle = (i / 48) * Math.PI * 2
+        // Slightly inside the aperture: a point exactly on the rim lands on
+        // the envelope boundary for the extreme shapes, where an even-odd
+        // test is ambiguous by definition.
+        const x = aperture.center.x + Math.cos(angle) * aperture.radiusX * 0.98
+        const y = aperture.center.y + Math.sin(angle) * aperture.radiusY * 0.98
+        const moved = deformMouthPoint(CONTROL, x, y, input)
+        expect(pointInPolygon(moved, envelope)).toBe(true)
+      }
+    }
+  })
+
+  it('reaches further than the resting aperture', () => {
+    const aperture = mouthAperture(CONTROL)
+    const envelope = mouthApertureEnvelope(CONTROL)
+    const minY = Math.min(...envelope.map((point) => point.y))
+    const maxY = Math.max(...envelope.map((point) => point.y))
+    expect(minY).toBeLessThan(aperture.center.y - aperture.radiusY)
+    expect(maxY).toBeGreaterThan(aperture.center.y + aperture.radiusY)
   })
 })

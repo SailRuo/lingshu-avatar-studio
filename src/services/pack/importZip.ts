@@ -1,5 +1,10 @@
 import { strFromU8, unzipSync } from 'fflate'
-import type { CharacterManifest, CharacterRecord } from '../../types/character'
+import type {
+  CharacterManifest,
+  CharacterRecord,
+  MouthStateDef,
+  MouthStateId,
+} from '../../types/character'
 import type { Persona } from '../../types/persona'
 import type { RigDocument } from '../../types/rig'
 import { newId } from '../id'
@@ -64,6 +69,23 @@ export async function importCharacterZip(file: File): Promise<CharacterRecord> {
     if (data) layers[layerId] = new Blob([data], { type: 'image/png' })
   }
   if (!Object.keys(layers).length) throw new Error('角色包里没有可用的图层文件。')
+
+  // Mouth-state pictures are stored as extra layers and referenced by the
+  // manifest, not by `manifest.layers`, so they need their own pass.
+  if (manifest.mouthStates) {
+    const states: Partial<Record<MouthStateId, MouthStateDef>> = {}
+    for (const [stateId, def] of Object.entries(manifest.mouthStates.states) as Array<
+      [MouthStateId, MouthStateDef | undefined]
+    >) {
+      if (!def) continue
+      const data = unzipped[`layers/${def.layer}.png`]
+      if (!data) continue
+      layers[def.layer] = new Blob([data], { type: 'image/png' })
+      states[stateId] = def
+    }
+    manifest.mouthStates = { ...manifest.mouthStates, states }
+    if (!Object.keys(states).length) delete manifest.mouthStates
+  }
 
   const thumbnailBytes = unzipped['thumbnail.png']
   const thumbnail = thumbnailBytes

@@ -344,15 +344,18 @@ function drawSmile(
   ctx.filter = 'blur(2.6px)'
   ctx.fillStyle = `rgb(${Math.round(skin.r)}, ${Math.round(skin.g)}, ${Math.round(skin.b)})`
   ctx.beginPath()
-  ctx.ellipse(width / 2, height * 0.48, width * 0.43, height * 0.16, 0, 0, Math.PI * 2)
+  ctx.ellipse(width / 2, height * 0.48, width * 0.45, height * 0.18, 0, 0, Math.PI * 2)
   ctx.fill()
   ctx.restore()
 
-  const left = width * 0.23
-  const right = width * 0.77
-  const cornerY = height * 0.44
-  const upperY = height * 0.53
-  const lowerY = height * 0.61
+  // A broad, clearly readable smile: the corners sit high and almost reach the
+  // lip corners, otherwise the expression reads as the same mouth with a
+  // slightly different line.
+  const left = width * 0.17
+  const right = width * 0.83
+  const cornerY = height * 0.4
+  const upperY = height * 0.52
+  const lowerY = height * 0.62
   ctx.save()
   ctx.beginPath()
   ctx.moveTo(left, cornerY)
@@ -364,11 +367,11 @@ function drawSmile(
   ctx.clip()
   ctx.fillStyle = 'rgba(249, 239, 226, 0.96)'
   ctx.beginPath()
-  ctx.ellipse(width / 2, cornerY + height * 0.028, width * 0.21, height * 0.025, 0, 0, Math.PI * 2)
+  ctx.ellipse(width / 2, cornerY + height * 0.032, width * 0.22, height * 0.03, 0, 0, Math.PI * 2)
   ctx.fill()
   ctx.fillStyle = 'rgba(181, 75, 82, 0.85)'
   ctx.beginPath()
-  ctx.ellipse(width / 2, lowerY - height * 0.008, width * 0.15, height * 0.018, 0, 0, Math.PI * 2)
+  ctx.ellipse(width / 2, lowerY - height * 0.008, width * 0.16, height * 0.02, 0, 0, Math.PI * 2)
   ctx.fill()
   ctx.restore()
 

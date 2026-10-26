@@ -30,6 +30,14 @@ export interface MouthShape {
   roundness: number
   /** 0 = lips closed, 1 = teeth showing. */
   teeth: number
+  /**
+   * Signed smile, -1 (frown) .. +1 (smile).
+   *
+   * The audio analyser leaves this at 0; expressions drive it. It is separate
+   * from `width` because a smile lifts the corners, which the viseme spread
+   * does not do.
+   */
+  smile?: number
   /** Raw loudness of the frame, 0..1. */
   level: number
 }
@@ -49,19 +57,19 @@ const DEFAULT_FFT_SIZE = 512
 /** Below this share of the loudest frame the mouth is considered closed. */
 const NOISE_GATE = 0.06
 
-/** Per-viseme mouth targets. Loudness scales the opening only. */
+/** Per-viseme mouth targets, reached at full loudness. */
 const VISEME_TARGETS: Record<
   Exclude<VisemeId, 'rest'>,
   { openness: number; width: number; roundness: number; teeth: number }
 > = {
   // /a/-like: jaw down, lips neutral to slightly spread.
-  wide: { openness: 0.92, width: 0.22, roundness: 0, teeth: 0 },
+  wide: { openness: 0.92, width: 0.14, roundness: 0, teeth: 0 },
   // /u/, /o/-like: lips pushed forward, small opening.
-  round: { openness: 0.44, width: -0.62, roundness: 1, teeth: 0 },
+  round: { openness: 0.58, width: -0.36, roundness: 1, teeth: 0 },
   // /i/, /e/-like: lips spread wide, narrow slit between them.
-  narrow: { openness: 0.4, width: 0.62, roundness: 0.1, teeth: 0.25 },
+  narrow: { openness: 0.5, width: 0.36, roundness: 0.1, teeth: 0.2 },
   // /s/, /f/-like: teeth almost touching, lips spread.
-  teeth: { openness: 0.24, width: 0.38, roundness: 0, teeth: 1 },
+  teeth: { openness: 0.32, width: 0.26, roundness: 0, teeth: 1 },
 }
 
 export function clamp(value: number, min: number, max: number): number {
@@ -265,12 +273,21 @@ export function analyzeMouthShapes(
     }
     const viseme = classify(bands)
     const target = VISEME_TARGETS[viseme]
+    // Ordinary speech spends most of its time well below the peak: with a
+    // linear mapping the jaw barely parted, the mouth read as a horizontal
+    // line that only changed width. A gentle expansion plus a touch of gain
+    // makes the median syllable visibly open without turning quiet syllables
+    // into a full shout.
+    const shapeLevel = clamp(Math.pow(loudness, 0.75) * 1.4, 0, 1)
+    // Width is a secondary cue; at low loudness a full spread/purse reads as
+    // the mouth being stretched sideways rather than speaking.
+    const widthLevel = clamp(shapeLevel * 1.1, 0, 1)
     shapes.push({
       viseme,
-      openness: clamp(target.openness * loudness, 0, 1),
-      width: target.width,
-      roundness: target.roundness * clamp(loudness * 1.4, 0, 1),
-      teeth: target.teeth * clamp(loudness * 1.4, 0, 1),
+      openness: clamp(target.openness * shapeLevel, 0, 1),
+      width: target.width * widthLevel,
+      roundness: target.roundness * shapeLevel,
+      teeth: target.teeth * shapeLevel,
       level: loudness,
     })
   }

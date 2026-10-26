@@ -141,6 +141,52 @@ export function subtractMask(a: Mask, b: Mask): Mask {
   return out
 }
 
+/**
+ * Fills enclosed holes in a mask.
+ *
+ * The mouth layer carries a transparent aperture, so its alpha mask has a hole
+ * exactly where the opening is. Handing that mask to an image edit tells the
+ * model to leave the only pixels it was asked to redraw untouched. A flood
+ * fill from the border finds exactly the background that is enclosed by the
+ * mask, so interior holes are closed while the gaps between separate strokes
+ * (the space between strands of hair) stay open.
+ */
+export function fillMaskHoles(mask: Mask): Mask {
+  const { width, height, data } = mask
+  const out = createMask(width, height)
+  const visited = new Uint8Array(width * height)
+  const stack = new Int32Array(width * height)
+  let top = 0
+  const visit = (index: number): void => {
+    if (visited[index] || data[index] >= 128) return
+    visited[index] = 1
+    stack[top] = index
+    top += 1
+  }
+  for (let x = 0; x < width; x += 1) {
+    visit(x)
+    visit((height - 1) * width + x)
+  }
+  for (let y = 0; y < height; y += 1) {
+    visit(y * width)
+    visit(y * width + width - 1)
+  }
+  while (top > 0) {
+    top -= 1
+    const index = stack[top]
+    const x = index % width
+    const y = (index / width) | 0
+    if (x > 0) visit(index - 1)
+    if (x < width - 1) visit(index + 1)
+    if (y > 0) visit(index - width)
+    if (y < height - 1) visit(index + width)
+  }
+  for (let i = 0; i < data.length; i += 1) {
+    out.data[i] = data[i] >= 128 || !visited[i] ? 255 : 0
+  }
+  return out
+}
+
 export function dilateMask(mask: Mask, radiusPx: number): Mask {
   if (radiusPx <= 0) return mask
   const canvas = createCanvas(mask.width, mask.height)

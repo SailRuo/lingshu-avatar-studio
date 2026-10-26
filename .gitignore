@@ -12,3 +12,8 @@ landing/downloads/*.dmg
 landing/downloads/*.zip
 src-tauri/target/
 src-tauri/gen/
+
+# Local validation artifacts and dev-only harnesses (not part of the app)
+validation/
+src/validation/
+*.avatar.zip

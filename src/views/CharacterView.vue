@@ -23,12 +23,13 @@ import {
   Wind,
   Zap,
 } from 'lucide-vue-next'
-import type { CharacterRecord } from '../types/character'
+import type { CharacterRecord, MouthStateId } from '../types/character'
 import { useCharacterStore } from '../stores/useCharacterStore'
 import { useProviderStore } from '../stores/useProviderStore'
 import { useUiStore } from '../stores/useUiStore'
 import { sendChat } from '../services/chat/chatService'
 import { rebuildMouthCavity, upgradeMouthCavity } from '../services/agent/openMouthReference'
+import { generateMouthStates } from '../services/agent/generateMouthStates'
 import { stripForSpeech } from '../services/chat/persona'
 import {
   appendChat,
@@ -69,6 +70,9 @@ const showClear = ref(false)
 const exporting = ref(false)
 const mouthUpgrading = ref(false)
 const mouthRebuilding = ref(false)
+const mouthBusy = ref(false)
+const mouthStatus = ref('')
+const mouthStateUrls = ref<Array<{ id: MouthStateId; label: string; url: string }>>([])
 /** Bumped to force the stage to rebuild after a layer is replaced. */
 const stageKey = ref(0)
 const speech = new SpeechQueue()
@@ -98,6 +102,11 @@ const ttsReady = computed(
     !!ttsProvider.value &&
     providers.hasKey(ttsProvider.value.id) &&
     !!ttsProvider.value.baseUrl,
+)
+const imageProvider = computed(() => providers.roleProvider('image'))
+const imageReady = computed(() => providers.isRoleReady('image'))
+const mouthStateCount = computed(
+  () => Object.keys(record.value?.manifest.mouthStates?.states ?? {}).length,
 )
 const tierText = computed(() => {
   const tier = record.value?.manifest.tier
@@ -342,6 +351,100 @@ function blinkTest() {
   stageRef.value?.blink()
 }
 
+const MOUTH_STATE_LABELS: Record<MouthStateId, string> = {
+  rest: '闭嘴',
+  half: '微开',
+  open: '张嘴',
+  round: '圆唇',
+  wide: '微笑',
+  teeth: '露齿',
+}
+const MOUTH_STATE_ORDER: MouthStateId[] = ['rest', 'half', 'open', 'round', 'wide', 'teeth']
+
+function disposeMouthStateUrls() {
+  for (const item of mouthStateUrls.value) URL.revokeObjectURL(item.url)
+  mouthStateUrls.value = []
+}
+
+function refreshMouthStateUrls() {
+  disposeMouthStateUrls()
+  const states = record.value?.manifest.mouthStates?.states
+  if (!states) return
+  const next: Array<{ id: MouthStateId; label: string; url: string }> = []
+  for (const id of MOUTH_STATE_ORDER) {
+    const def = states[id]
+    const blob = def ? record.value?.layers[def.layer] : undefined
+    if (!def || !blob) continue
+    next.push({ id, label: MOUTH_STATE_LABELS[id], url: URL.createObjectURL(blob) })
+  }
+  mouthStateUrls.value = next
+}
+
+function previewMouthState(id: MouthStateId) {
+  stageRef.value?.setMouthState(id)
+}
+
+/**
+ * Builds (or rebuilds) the pre-rendered mouth pictures.
+ *
+ * `states` limits the work to a single picture, which is the repair path: one
+ * bad mouth costs one image call, not a rebuild of the whole set.
+ */
+async function buildMouthStates(states?: MouthStateId[]) {
+  const current = record.value
+  if (!current || mouthBusy.value) return
+  const provider = imageProvider.value
+  if (!provider) {
+    ui.notify('先在服务商设置里绑定一个生图模型。', 'error', 6000)
+    return
+  }
+  if (!imageReady.value) {
+    ui.notify('生图服务商还没有就绪（缺 Key 或地址）。', 'error', 6000)
+    return
+  }
+  const key = await providers.getKey(provider.id)
+  if (!key) {
+    ui.notify('没有读取到生图 Key。', 'error', 6000)
+    return
+  }
+  mouthBusy.value = true
+  mouthStatus.value = states?.length
+    ? `正在重画 ${states.length} 个嘴型…`
+    : '正在生成嘴型（约 5 次图像编辑）…'
+  try {
+    const result = await generateMouthStates({
+      record: current,
+      provider,
+      apiKey: key,
+      model: providers.roleModel('image') || undefined,
+      states,
+      onProgress: (event) => {
+        mouthStatus.value = event.label
+      },
+    })
+    record.value = result.record
+    await characters.save(result.record)
+    refreshMouthStateUrls()
+    stageKey.value += 1
+    if (result.failed.length) {
+      ui.notify(
+        `嘴型生成完成，${result.failed.length} 个失败：${result.failed
+          .map((id) => MOUTH_STATE_LABELS[id])
+          .join('、')}`,
+        'error',
+        7000,
+      )
+    } else {
+      ui.notify(`嘴型贴图已生成（${result.generated.length} 个状态）`, 'success')
+    }
+  } catch (err) {
+    ui.notify(userMessageForError(err), 'error', 7000)
+  } finally {
+    mouthBusy.value = false
+    mouthStatus.value = ''
+  }
+}
+
 /**
  * Replaces the painted mouth cavity with real open-mouth pixels.
  *
@@ -537,11 +640,14 @@ watch(ttsReady, (ready) => {
   if (!ready) ttsEnabled.value = false
 })
 
+watch(record, () => refreshMouthStateUrls(), { immediate: true })
+
 onMounted(loadCharacter)
 
 onBeforeUnmount(() => {
   controller?.abort()
   stopSpeech()
+  disposeMouthStateUrls()
 })
 </script>
 
@@ -586,6 +692,7 @@ onBeforeUnmount(() => {
           PSD
         </BaseButton>
         <BaseButton
+          v-if="!mouthStateCount"
           size="sm"
           :loading="mouthRebuilding"
           :disabled="mouthRebuilding"
@@ -595,6 +702,7 @@ onBeforeUnmount(() => {
           修复口腔
         </BaseButton>
         <BaseButton
+          v-if="!mouthStateCount"
           size="sm"
           :loading="mouthUpgrading"
           :disabled="mouthUpgrading"
@@ -717,6 +825,56 @@ onBeforeUnmount(() => {
           >
             <Wind :size="14" /> {{ idleEnabled ? '待机' : '静止' }}
           </button>
+        </div>
+        <div v-if="record.manifest.layers.mouth" class="mouth-state-panel">
+          <div class="mouth-state-head">
+            <span>嘴型贴图</span>
+            <small v-if="mouthStateCount">{{ mouthStateCount }} / 6</small>
+            <BaseButton
+              v-if="!mouthStateCount"
+              size="sm"
+              :loading="mouthBusy"
+              :disabled="!imageReady"
+              @click="buildMouthStates()"
+            >
+              生成嘴型
+            </BaseButton>
+            <button
+              v-else
+              type="button"
+              class="mouth-state-all"
+              :disabled="mouthBusy"
+              @click="buildMouthStates()"
+            >
+              全部重画
+            </button>
+          </div>
+          <div v-if="mouthStateUrls.length" class="mouth-state-list">
+            <div v-for="item in mouthStateUrls" :key="item.id" class="mouth-state-item">
+              <button
+                type="button"
+                class="mouth-state-chip"
+                :disabled="mouthBusy"
+                @click="previewMouthState(item.id)"
+              >
+                <img :src="item.url" :alt="item.label" />
+                <span>{{ item.label }}</span>
+              </button>
+              <button
+                type="button"
+                class="mouth-state-redraw"
+                title="重画这一张"
+                :disabled="mouthBusy"
+                @click="buildMouthStates([item.id])"
+              >
+                ↻
+              </button>
+            </div>
+          </div>
+          <p v-if="mouthStatus" class="mouth-state-status">{{ mouthStatus }}</p>
+          <p v-else-if="!mouthStateCount" class="mouth-state-hint">
+            用生图模型生成 6 个嘴型，运行时按音量切换，替代口型形变。
+          </p>
         </div>
         <span v-if="speaking" class="speaking-badge"><span class="live-dot" /> 正在说话</span>
       </section>
@@ -1199,6 +1357,106 @@ onBeforeUnmount(() => {
 .stage-control.is-active {
   color: var(--av-accent);
   background: var(--av-accent-soft);
+}
+
+.mouth-state-panel {
+  position: absolute;
+  z-index: 6;
+  left: 16px;
+  bottom: 64px;
+  width: min(368px, calc(100% - 32px));
+  padding: 11px 13px;
+  border-radius: 16px;
+  border: 1px solid var(--av-border-strong);
+  background: rgba(10, 15, 24, 0.82);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.28);
+}
+
+.mouth-state-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--av-text);
+}
+
+.mouth-state-head small {
+  color: var(--av-faint);
+  font-size: 11px;
+}
+
+.mouth-state-all {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--av-accent);
+  font-size: 12px;
+}
+
+.mouth-state-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 9px;
+}
+
+.mouth-state-item {
+  position: relative;
+}
+
+.mouth-state-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 64px;
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid var(--av-border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--av-muted);
+  font-size: 11px;
+}
+
+.mouth-state-chip img {
+  width: 54px;
+  height: 38px;
+  object-fit: cover;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.mouth-state-chip:hover {
+  border-color: var(--av-accent);
+}
+
+.mouth-state-redraw {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--av-border-strong);
+  background: rgba(10, 15, 24, 0.9);
+  color: var(--av-muted);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.mouth-state-status,
+.mouth-state-hint {
+  margin: 7px 0 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--av-faint);
+}
+
+.mouth-state-status {
+  color: var(--av-accent);
 }
 
 .speaking-badge {

@@ -28,14 +28,12 @@ import {
 import type { SegmentationResult } from '../cv/segmenter'
 import { upsampleMaskGuided } from '../cv/upsample'
 import {
+  softenMouthCorners,
   createMouthCavityCanvas,
   isUsableInnerLip,
-  MOUTH_APERTURE_HEIGHT,
-  MOUTH_APERTURE_WIDTH,
   punchMouthAperture,
-  softenMouthCorners,
 } from './mouthCavity'
-import { controlFromGeometry } from '../render/mouthDeform'
+import { controlFromGeometry, mouthAperture } from '../render/mouthDeform'
 import { canvasToBlob, extractLayerCanvas } from './canvas'
 
 export interface BuiltLayer {
@@ -515,25 +513,18 @@ export async function buildLayeredCharacter(
   // needs somewhere to live.
   const mouthBox = mouthMask ? maskBBox(mouthMask) : null
   const innerLipUsable = Boolean(mouthMask) && isUsableInnerLip(geometry)
+  const mouthControl = controlFromGeometry(geometry)
   // The aperture is the slit the lips part along. Cutting it from the inner
   // lip ring is wrong for a closed mouth: that ring is a two-pixel sliver with
   // twenty corners, and stretching it gives a jagged hole. A smooth lens along
-  // the lip line opens cleanly.
+  // the lip line opens cleanly. The lens and the cavity outline come from the
+  // same helper, so the hole can never be larger than what the cavity fills.
+  const aperture = mouthAperture(mouthControl)
   const apertureMask = innerLipUsable
-    ? maskFromEllipse(
-        width,
-        height,
-        {
-          x: (geometry.mouthCornerL.x + geometry.mouthCornerR.x) / 2,
-          y: (geometry.mouthInnerUpperMid.y + geometry.mouthInnerLowerMid.y) / 2,
-        },
-        Math.max(6, (geometry.mouthCornerR.x - geometry.mouthCornerL.x) * MOUTH_APERTURE_WIDTH),
-        Math.max(2, (geometry.mouthLowerMid.y - geometry.mouthUpperMid.y) * MOUTH_APERTURE_HEIGHT),
-      )
+    ? maskFromEllipse(width, height, aperture.center, aperture.radiusX, aperture.radiusY)
     : null
   if (mouthMask && mouthBox && maskCoverage(mouthMask, 16) > 0.0002) {
     const box = expandRect(mouthBox, 0.18, 6)
-    const mouthControl = controlFromGeometry(geometry)
     await addLayer(
       'mouth',
       '嘴',
@@ -557,7 +548,6 @@ export async function buildLayeredCharacter(
       const cavityBox = expandRect(mouthBox, 0.18, 6)
       const cavityCanvas = createMouthCavityCanvas({
         source,
-        mask: mouthMask,
         box: clampRect(cavityBox, width, height),
         control: mouthControl,
         reference: options.mouthReference,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   createMask,
+  fillMaskHoles,
   isDegeneratePolygon,
   maskFillRatio,
   polygonArea,
@@ -217,5 +218,33 @@ describe('guided mask upsampling stability', () => {
       expect(out.data[i]).toBeGreaterThanOrEqual(0)
       expect(out.data[i]).toBeLessThanOrEqual(255)
     }
+  })
+})
+
+describe('mask hole filling', () => {
+  it('closes the aperture an open mouth leaves in its own lip mask', () => {
+    // A ring of lips with a lens-shaped hole in the middle.
+    const mask = createMask(40, 24)
+    for (let y = 0; y < 24; y += 1) {
+      for (let x = 0; x < 40; x += 1) {
+        const dx = (x - 20) / 16
+        const dy = (y - 12) / 8
+        const ring = dx * dx + dy * dy
+        if (ring <= 1 && ring > 0.12) mask.data[y * 40 + x] = 255
+      }
+    }
+    expect(mask.data[12 * 40 + 20]).toBe(0)
+    const filled = fillMaskHoles(mask)
+    expect(filled.data[12 * 40 + 20]).toBe(255)
+    // The silhouette must not grow beyond the ring.
+    expect(filled.data[12 * 40 + 2]).toBe(0)
+  })
+
+  it('keeps separate strokes separate', () => {
+    const mask = createMask(20, 10)
+    for (let x = 2; x < 6; x += 1) mask.data[5 * 20 + x] = 255
+    for (let x = 14; x < 18; x += 1) mask.data[5 * 20 + x] = 255
+    const filled = fillMaskHoles(mask)
+    expect(filled.data[5 * 20 + 10]).toBe(0)
   })
 })

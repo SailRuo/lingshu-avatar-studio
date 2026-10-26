@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import type { CharacterManifest } from '../../types/character'
+import type { MouthStateId } from '../../types/character'
 import type { RigDocument } from '../../types/rig'
 import type { MouthShape } from '../../services/audio/viseme'
 import { createStageRuntime, type StageHandle } from '../../services/render/StageRuntime'
@@ -55,6 +56,9 @@ defineExpose({
   },
   setMouthShape(shape: MouthShape) {
     stage.value?.setMouthShape(shape)
+  },
+  setMouthState(id: MouthStateId) {
+    stage.value?.setMouthState(id)
   },
   setLayerVisible(layerId: string, visible: boolean) {
     stage.value?.setLayerVisible(layerId, visible)

@@ -51,6 +51,32 @@ export interface TextureDef {
   bbox: Rect
 }
 
+/**
+ * A pre-rendered mouth state.
+ *
+ * `rest`, `half`, `open`, `round`, `wide` and `teeth` are complete pictures of
+ * the mouth and chin, produced once per character by a local instruction edit.
+ * The runtime crossfades between them instead of deforming a closed mouth.
+ */
+export type MouthStateId = 'rest' | 'half' | 'open' | 'round' | 'wide' | 'teeth'
+
+export interface MouthStateDef {
+  /** Key in `CharacterRecord.layers`, e.g. `mouthState_open`. */
+  layer: string
+  /** Patch rectangle in canvas coordinates. */
+  box: Rect
+}
+
+export interface MouthStateSet {
+  /** Pivot for an optional jaw stretch, in canvas coordinates. */
+  pivot: Point
+  /** Crossfade between two states. */
+  crossfadeMs: number
+  /** State used while the character is silent. */
+  rest: MouthStateId
+  states: Partial<Record<MouthStateId, MouthStateDef>>
+}
+
 export interface ExpressionDef {
   id: string
   nameZh: string
@@ -71,6 +97,8 @@ export interface CharacterManifest {
   layers: Partial<Record<LayerId, LayerDef>>
   textures: Record<string, TextureDef>
   expressions: ExpressionDef[]
+  /** Present when the mouth is a set of pre-rendered pictures. */
+  mouthStates?: MouthStateSet
   capabilities: {
     layered: boolean
     blink: 'texture' | 'warp' | 'none'

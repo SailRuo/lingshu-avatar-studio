@@ -32,6 +32,7 @@ import {
   refineParts,
 } from '../services/agent/redrawPart'
 import { upgradeMouthCavity } from '../services/agent/openMouthReference'
+import { generateMouthStates } from '../services/agent/generateMouthStates'
 import {
   REDRAW_PARTS,
   buildPartPrompt,
@@ -77,6 +78,9 @@ const activePreset = ref('')
 const controller = ref<AbortController | null>(null)
 const stageRef = ref<InstanceType<typeof AvatarStage> | null>(null)
 const testingVoice = ref(false)
+const mouthGenerating = ref(false)
+const mouthGenStatus = ref('')
+const mouthGenDone = computed(() => Boolean(result.value?.record.manifest.mouthStates))
 const autoRefine = ref(false)
 const stageVersion = ref(0)
 const selectedPart = ref<RedrawPart | null>(null)
@@ -717,6 +721,45 @@ async function testVoice() {
   }
 }
 
+async function buildMouthStatesInCreate() {
+  if (!result.value || mouthGenerating.value) return
+  const provider = imageProvider.value
+  if (!provider || !imageReady.value) {
+    ui.notify('生图服务商还没有就绪（缺 Key 或地址）。', 'error', 6000)
+    return
+  }
+  const key = await providers.getKey(provider.id)
+  if (!key) {
+    ui.notify('没有读取到生图 Key。', 'error', 6000)
+    return
+  }
+  mouthGenerating.value = true
+  mouthGenStatus.value = '正在生成嘴型（约 5 次图像编辑）…'
+  try {
+    const out = await generateMouthStates({
+      record: result.value.record,
+      provider,
+      apiKey: key,
+      model: providers.roleModel('image') || undefined,
+      onProgress: (event) => {
+        mouthGenStatus.value = event.label
+      },
+    })
+    result.value = { ...result.value, record: out.record }
+    stageVersion.value += 1
+    if (out.failed.length) {
+      ui.notify(`嘴型生成完成，${out.failed.length} 个失败，可在角色页重画。`, 'error', 7000)
+    } else {
+      ui.notify(`嘴型贴图已生成（${out.generated.length} 个状态）`, 'success')
+    }
+  } catch (err) {
+    ui.notify(userMessageForError(err), 'error', 7000)
+  } finally {
+    mouthGenerating.value = false
+    mouthGenStatus.value = ''
+  }
+}
+
 async function saveCharacter() {
   if (!result.value) return
   const record = result.value.record
@@ -1237,6 +1280,32 @@ onBeforeUnmount(() => {
                   {{ testingVoice ? '正在播放' : '试听开场白' }}
                 </BaseButton>
                 <span class="av-muted">会调用一次 TTS 并驱动口型。</span>
+              </div>
+            </div>
+
+            <div class="voice-section">
+              <div class="voice-head">
+                <div>
+                  <p class="voice-title"><Sparkles :size="15" /> 嘴型贴图</p>
+                  <p class="voice-desc">用生图模型生成 6 张嘴型，运行时按音量切换，替代口型形变。</p>
+                </div>
+                <span class="av-pill" :class="{ 'is-ok': mouthGenDone }">
+                  {{ mouthGenDone ? '已生成' : '未生成' }}
+                </span>
+              </div>
+              <div class="voice-actions">
+                <BaseButton
+                  size="sm"
+                  :disabled="!imageReady || !result.record.manifest.layers.mouth || mouthGenerating"
+                  :loading="mouthGenerating"
+                  @click="buildMouthStatesInCreate"
+                >
+                  <template #icon><Sparkles :size="14" /></template>
+                  {{ mouthGenerating ? '正在生成' : '生成嘴型（约 5 次编辑）' }}
+                </BaseButton>
+                <span class="av-muted">
+                  {{ mouthGenStatus || '跳过也可以，保存后可在角色页生成或单张重画。' }}
+                </span>
               </div>
             </div>
 

@@ -22,7 +22,6 @@ import { canvasToBlob } from '../imaging/canvas'
 import {
   canvasToPngBlob,
   composePartMask,
-  composeRecordCanvas,
   flattenOnColor,
   maskToProviderPng,
   pasteCropBack,
@@ -30,14 +29,13 @@ import {
   scaleCanvas,
 } from '../imaging/compose'
 import {
-  createMouthCavityCanvas,
-  MOUTH_APERTURE_HEIGHT,
-  MOUTH_APERTURE_WIDTH,
-  punchMouthAperture,
   softenMouthCorners,
+  createMouthCavityCanvas,
+  punchMouthAperture,
 } from '../imaging/mouthCavity'
+import { mouthAperture } from '../render/mouthDeform'
 import { extractLayerCanvas } from '../imaging/canvas'
-import { createCanvas, erodeMask, maskFromEllipse } from '../cv/masks'
+import { createCanvas, erodeMask, fillMaskHoles, maskFromEllipse } from '../cv/masks'
 import type { Mask } from '../cv/masks'
 import { canvasFromBlob } from '../imaging/canvas'
 import { appendNotes } from './redrawPlan'
@@ -52,7 +50,8 @@ import { providerSupportsMaskEdit } from './redrawPart'
 const OPEN_MOUTH_PROMPT = [
   'This is a layered 2D avatar edit. Same character, same framing, pose, camera angle, lighting, art style and facial identity.',
   'Only regenerate the mouth inside the masked area.',
-  'Open the mouth slightly: the lips are relaxed and parted by a small gap, and the upper front teeth are visible inside the opening.',
+  'Open the mouth wide, as if saying "ah": the jaw is clearly dropped and the lips are parted by a tall, oval opening.',
+  'Show the upper front teeth, the dark interior of the mouth and the tongue; the opening must fill most of the masked area, not a thin gap between the lips.',
   'Keep the shape, colour and line style of the lips, and keep the chin, jaw, nose and every other feature exactly as they are.',
   'Keep every pixel outside the masked area unchanged.',
   'Do not change the background, body proportions, or any other part of the character.',
@@ -102,11 +101,29 @@ export async function upgradeMouthCavity(
   }
 
   options.onProgress?.({ step: 'mouth', label: '合成当前角色', progress: 0.15 })
-  const composite = await composeRecordCanvas(record)
+  // The base frame has no mouth layer: it is what the new lips are cut from.
+  const base = await composeWithoutMouth(record)
+  // The frame sent to the model must show the mouth closed. A plain layer
+  // composite also draws the cavity at full opacity through the resting
+  // aperture, so the model would start from a mouth that already has teeth in
+  // it and answer with an exaggerated version of that.
+  const composite = createCanvas(base.width, base.height)
+  const compositeCtx = composite.getContext('2d')
+  if (!compositeCtx) throw new Error('浏览器不支持 Canvas 2D')
+  compositeCtx.drawImage(base, 0, 0)
+  const mouthDef = record.manifest.layers.mouth
+  const mouthBlob = record.layers.mouth
+  if (mouthDef && mouthBlob) {
+    compositeCtx.drawImage(await canvasFromBlob(mouthBlob), mouthDef.offset.x, mouthDef.offset.y, mouthDef.size.w, mouthDef.size.h)
+  }
   const mask = await composePartMask(record, 'mouth')
   if (!mask) {
     return { record, upgraded: false, note: '找不到嘴部图层，已跳过张嘴素材。' }
   }
+  // The mouth layer carries the punched aperture, so its alpha mask has a
+  // hole exactly where the model has to draw the opening. Fill it before the
+  // mask is used for the edit and for pasting the answer back.
+  const editMask = fillMaskHoles(mask)
 
   options.onProgress?.({ step: 'mouth', label: '生成张嘴素材', progress: 0.35 })
   const feather = Math.max(2, Math.round(Math.min(composite.width, composite.height) * 0.004))
@@ -120,7 +137,7 @@ export async function upgradeMouthCavity(
       target.height,
     )
     const maskBlob = await maskToProviderPng(
-      mask,
+      editMask,
       composite.width,
       composite.height,
       feather,
@@ -163,7 +180,7 @@ export async function upgradeMouthCavity(
       composite,
       editedFull,
       { x: 0, y: 0, w: composite.width, h: composite.height },
-      mask,
+      editMask,
       feather,
     )
   }
@@ -177,17 +194,43 @@ export async function upgradeMouthCavity(
   }
   const cavityCanvas = createMouthCavityCanvas({
     source: composite,
-    mask,
     box,
     control: field.control,
     reference: editedCanvas,
   })
-  const blob = await canvasToBlob(cavityCanvas)
+  const layers: Record<string, Blob> = { ...record.layers }
+  layers.mouthCavity = await canvasToBlob(cavityCanvas)
+
+  // Characters baked by the old pipeline carry corner pixels that smear into
+  // dark wings when the lips move. Re-cutting the lips from the mouthless
+  // frame makes the upgrade repair the whole mouth, not just the cavity.
+  if (mouthDef) {
+    const apertureSpec = mouthAperture(field.control)
+    const aperture = maskFromEllipse(
+      record.manifest.canvas.width,
+      record.manifest.canvas.height,
+      apertureSpec.center,
+      apertureSpec.radiusX,
+      apertureSpec.radiusY,
+    )
+    const mouthBox = {
+      x: mouthDef.offset.x,
+      y: mouthDef.offset.y,
+      w: mouthDef.size.w,
+      h: mouthDef.size.h,
+    }
+    const tight = erodeMask(editMask, 2)
+    const mouthCanvas = extractLayerCanvas(base, tight, mouthBox, 1.2)
+    punchMouthAperture(mouthCanvas, aperture, mouthBox)
+    softenMouthCorners(mouthCanvas, field.control, mouthBox)
+    layers.mouth = await canvasToBlob(mouthCanvas)
+  }
+
   const now = Date.now()
   const next = appendNotes(
     {
       ...record,
-      layers: { ...record.layers, mouthCavity: blob },
+      layers,
       updatedAt: now,
       manifest: { ...record.manifest, updatedAt: now },
     },
@@ -206,7 +249,7 @@ export async function upgradeMouthCavity(
  * it: the mouth layer carries the aperture, and cutting a new mouth out of a
  * picture that already has a hole in it reproduces the hole.
  */
-async function composeWithoutMouth(record: CharacterRecord): Promise<HTMLCanvasElement> {
+export async function composeWithoutMouth(record: CharacterRecord): Promise<HTMLCanvasElement> {
   const { width, height } = record.manifest.canvas
   const canvas = createCanvas(width, height)
   const ctx = canvas.getContext('2d')
@@ -270,7 +313,6 @@ export async function rebuildMouthCavity(
   }
   const cavityCanvas = createMouthCavityCanvas({
     source: composite,
-    mask,
     box: cavityBox,
     control: field.control,
   })
@@ -286,15 +328,13 @@ export async function rebuildMouthCavity(
   if (mouthDef) {
     const canvasW = record.manifest.canvas.width
     const canvasH = record.manifest.canvas.height
+    const apertureSpec = mouthAperture(field.control)
     const aperture = maskFromEllipse(
       canvasW,
       canvasH,
-      {
-        x: (field.control.cornerL.x + field.control.cornerR.x) / 2,
-        y: (field.control.innerUpper.y + field.control.innerLower.y) / 2,
-      },
-      Math.max(6, (field.control.cornerR.x - field.control.cornerL.x) * MOUTH_APERTURE_WIDTH),
-      Math.max(2, (field.control.lower.y - field.control.upper.y) * MOUTH_APERTURE_HEIGHT),
+      apertureSpec.center,
+      apertureSpec.radiusX,
+      apertureSpec.radiusY,
     )
     const mouthBox = {
       x: mouthDef.offset.x,
@@ -309,15 +349,22 @@ export async function rebuildMouthCavity(
     const tight = erodeMask(mask as Mask, 2)
     const mouthCanvas = extractLayerCanvas(composite, tight, mouthBox, 1.2)
     punchMouthAperture(mouthCanvas, aperture, mouthBox)
+    softenMouthCorners(mouthCanvas, field.control, mouthBox)
     layers.mouth = await canvasToBlob(mouthCanvas)
   }
 
   const now = Date.now()
+  // A local rebuild drops the reference pixels, so the note that claims the
+  // cavity uses a real open-mouth frame is no longer true.
+  const stale = '口腔与牙齿已使用真实张嘴素材。'
+  const notes = (record.manifest.notes ?? []).filter((note) => note !== stale)
+  const rebuiltNote = '口腔已按当前角色重建为合成效果。'
+  if (!notes.includes(rebuiltNote)) notes.push(rebuiltNote)
   const next: CharacterRecord = {
     ...record,
     layers,
     updatedAt: now,
-    manifest: { ...record.manifest, updatedAt: now },
+    manifest: { ...record.manifest, notes, updatedAt: now },
   }
   return { record: next, rebuilt: true, note: '嘴唇开口与口腔已重建。' }
 }

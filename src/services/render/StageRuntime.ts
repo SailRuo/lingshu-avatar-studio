@@ -9,13 +9,20 @@ import {
   Sprite,
   Texture,
 } from 'pixi.js'
-import type { CharacterManifest, LayerDef } from '../../types/character'
+import type {
+  CharacterManifest,
+  LayerDef,
+  MouthStateDef,
+  MouthStateId,
+  MouthStateSet,
+} from '../../types/character'
 import type { MeshDef, RigDocument } from '../../types/rig'
 import type { MouthShape } from '../audio/viseme'
+import { MouthStateMachine } from '../audio/mouthStates'
 import { loadHtmlImage } from '../imaging/blob'
 import { createClosedEyeTexture, createMouthVariantTextures } from './faceVariants'
 import { LayerVisibility } from './layerVisibility'
-import { deformMouthPositions, type MouthControl, type MouthWeights } from './mouthDeform'
+import { deformMouthPositions, mouthMaxOpening, mouthOpeningWindow, type MouthControl, type MouthWeights } from './mouthDeform'
 
 const HEAD_TURN_VERTEX = `
 in vec2 aPosition;
@@ -114,6 +121,8 @@ export interface StageHandle {
   setMouthOpen(value: number): void
   /** Drive the mouth from an analysed mouth shape instead of a raw level. */
   setMouthShape(shape: MouthShape): void
+  /** Jump straight to a pre-rendered mouth state, for the state picker. */
+  setMouthState(id: MouthStateId): void
   /** Show or hide a single layer. */
   setLayerVisible(layerId: string, visible: boolean): void
   /** Show only this layer; pass null to go back to the per-layer switches. */
@@ -156,6 +165,100 @@ interface MouthOverlays {
   smile: Sprite
   round: Sprite
   teeth: Sprite
+}
+
+/** Crossfades between complete mouth+chin pictures. */
+interface MouthPatchLayer {
+  setState(id: MouthStateId): void
+  setOpen(value: number): void
+  update(dt: number): void
+  current(): MouthStateId
+}
+
+function createMouthPatchLayer(options: {
+  set: MouthStateSet
+  textures: Map<MouthStateId, Texture>
+  parent: Container
+  register: (sprite: Sprite) => void
+  z: number
+}): MouthPatchLayer | null {
+  const first = Object.values(options.set.states).find(
+    (def): def is MouthStateDef => Boolean(def),
+  )
+  if (!first) return null
+  const box = first.box
+  const sprites = new Map<MouthStateId, Sprite>()
+  for (const [id, texture] of options.textures) {
+    const sprite = new Sprite(texture)
+    sprite.anchor.set(0, 0)
+    sprite.position.set(box.x, box.y)
+    sprite.width = box.w
+    sprite.height = box.h
+    sprite.zIndex = options.z
+    sprite.alpha = 0
+    options.parent.addChild(sprite)
+    options.register(sprite)
+    sprites.set(id, sprite)
+  }
+  const fallback = (id: MouthStateId): MouthStateId => {
+    if (sprites.has(id)) return id
+    if (sprites.has(options.set.rest)) return options.set.rest
+    const firstKey = sprites.keys().next().value
+    return (firstKey ?? options.set.rest) as MouthStateId
+  }
+  let current = fallback(options.set.rest)
+  let incoming: MouthStateId | null = null
+  let fade = 0
+  const initial = sprites.get(current)
+  if (initial) initial.alpha = 1
+  const crossfadeMs = Math.max(40, options.set.crossfadeMs || 110)
+
+  const setState = (id: MouthStateId) => {
+    const next = fallback(id)
+    if (next === current || next === incoming) return
+    if (incoming) {
+      // Finish the previous transition instantly, then start the new one.
+      const previous = sprites.get(current)
+      const half = sprites.get(incoming)
+      if (previous) previous.alpha = 0
+      if (half) half.alpha = 0
+      current = incoming
+      incoming = null
+    }
+    incoming = next
+    fade = 0
+    const from = sprites.get(current)
+    const to = sprites.get(next)
+    if (from) from.zIndex = options.z
+    if (to) to.zIndex = options.z + 0.1
+  }
+
+  const update = (dt: number) => {
+    if (!incoming) return
+    fade = Math.min(1, fade + (dt * 1000) / crossfadeMs)
+    const from = sprites.get(current)
+    const to = sprites.get(incoming)
+    if (from) from.alpha = 1 - fade
+    if (to) to.alpha = fade
+    if (fade >= 1) {
+      if (from) {
+        from.alpha = 0
+        from.zIndex = options.z
+      }
+      current = incoming
+      incoming = null
+      fade = 0
+    }
+  }
+
+  return {
+    setState,
+    setOpen(value) {
+      setState(value < 0.08 ? 'rest' : value < 0.38 ? 'half' : 'open')
+    },
+    update,
+    current: () => current,
+  }
 }
 
 type GestureType = 'nod' | 'shake' | 'tilt'
@@ -285,14 +388,49 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
   let soloLayer: string | null = null
   const eyeOverlays: Array<{ sprite: Sprite; base: Sprite }> = []
   let mouthOverlays: MouthOverlays | null = null
+  // The continuous rig has no pre-drawn mouth variants, but the smile still
+  // needs one: lifting the mesh corners alone leaves the baked straight lip
+  // line visible through the aperture. A single smile overlay crossfades over
+  // the mesh while the mouth is closed.
+  let mouthSmileOverlay: Sprite | null = null
   const mouthMeshes: MouthMeshNode[] = []
   let mouthCavityNode: LayerNode | null = null
   const gazeFilters: Filter[] = []
+
+  // Pre-rendered mouth pictures, when the character has them. They replace the
+  // mouth mesh entirely: each state is a complete drawing, so there is nothing
+  // to deform.
+  const mouthStateSet = manifest.mouthStates
+  const mouthStateTextures = new Map<MouthStateId, Texture>()
+  if (mouthStateSet) {
+    for (const [id, def] of Object.entries(mouthStateSet.states) as Array<
+      [MouthStateId, MouthStateDef]
+    >) {
+      const blob = layers[def.layer]
+      if (!blob) continue
+      try {
+        const url = URL.createObjectURL(blob)
+        urls.push(url)
+        const image = await loadHtmlImage(url)
+        const texture = Texture.from(image)
+        textures.push(texture)
+        mouthStateTextures.set(id, texture)
+      } catch (err) {
+        console.warn('[avatar] mouth state texture failed', id, err)
+      }
+    }
+  }
+  const useMouthStates = Boolean(mouthStateSet && mouthStateTextures.size >= 3)
 
   // The continuous mouth rig needs the deformation field that was stored in
   // the character pack. Without it — an older pack, a broken import — the
   // stage falls back to the five pre-drawn mouth textures.
   const mouthField = rig.mouth
+  // The cavity texture is painted for the fully open mouth. Scaling it to the
+  // current opening is what keeps the teeth under the upper lip; without the
+  // scale the lips only uncover the dark middle of the cavity until the jaw is
+  // almost fully down, which reads as a mouth that never opens.
+  const cavityMaxOpening = mouthField ? mouthMaxOpening(mouthField.control) : null
   const mouthWeights: MouthWeights | null = mouthField
     ? {
         upper: Float32Array.from(mouthField.upper),
@@ -313,6 +451,7 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
 
   for (const def of Object.values(manifest.layers)) {
     if (!def) continue
+    if (useMouthStates && (def.id === 'mouth' || def.id === 'mouthCavity')) continue
     const blob = layers[def.id]
     if (!blob) {
       emit('degraded', { layer: def.id, reason: 'missing-blob' })
@@ -507,6 +646,19 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
     }
   }
 
+  // The pre-rendered mouth lives above the head layer and below the front
+  // hair. It is a child of the head group, so head turns and nods carry it.
+  let mouthPatch: MouthPatchLayer | null = null
+  if (useMouthStates && mouthStateSet) {
+    mouthPatch = createMouthPatchLayer({
+      set: mouthStateSet,
+      textures: mouthStateTextures,
+      parent: headGroup,
+      register: (sprite) => visibility.register('mouth', sprite),
+      z: (manifest.layers.mouth?.z ?? 29) + 0.5,
+    })
+  }
+
   // The head layer is baked from the full foreground, so it also carries the
   // neck and shoulders. Cut it at the estimated neckline; otherwise that copy
   // travels with the head and leaves a ghost over the static body.
@@ -642,33 +794,47 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
   const mouthDef = manifest.layers.mouth
   const mouthImage = images.get('mouth')
   const mouthBaseNode = layerNodes.find((node) => node.def.id === 'mouth')
-  // Only the fallback path needs the pre-drawn mouth textures. When the
-  // continuous mouth rig is in use the mouth is a mesh, and the old overlays
-  // would draw a second mouth on top of it.
-  if (mouthDef && mouthImage && mouthBaseNode?.sprite) {
+  // The fallback sprite path uses the full set of pre-drawn mouth textures.
+  // The continuous rig only needs the smile: the other shapes are the mesh's
+  // job, and drawing them as well would put two mouths on the same face.
+  if (mouthDef && mouthImage && mouthBaseNode) {
     try {
       const variants = createMouthVariantTextures(mouthImage, mouthDef)
-      if (variants && mouthBaseNode.sprite) {
+      if (variants) {
+        const baseSprite = mouthBaseNode.sprite
+        const anchorX = baseSprite
+          ? baseSprite.anchor.x
+          : clamp((mouthDef.pivot.x - mouthDef.offset.x) / Math.max(1, mouthDef.size.w), 0, 1)
+        const anchorY = baseSprite
+          ? baseSprite.anchor.y
+          : clamp((mouthDef.pivot.y - mouthDef.offset.y) / Math.max(1, mouthDef.size.h), 0, 1)
+        const baseX = baseSprite ? mouthBaseNode.baseX : mouthDef.pivot.x
+        const baseY = baseSprite ? mouthBaseNode.baseY : mouthDef.pivot.y
         const makeOverlay = (texture: Texture, z: number) => {
           const sprite = new Sprite(texture)
-          sprite.anchor.set(mouthBaseNode!.sprite!.anchor.x, mouthBaseNode!.sprite!.anchor.y)
-          sprite.position.set(mouthBaseNode!.baseX, mouthBaseNode!.baseY)
+          sprite.anchor.set(anchorX, anchorY)
+          sprite.position.set(baseX, baseY)
           sprite.zIndex = mouthDef.z + z
           sprite.alpha = 0
           headGroup.addChild(sprite)
           textures.push(texture)
           return sprite
         }
-        const overlays = {
-          half: makeOverlay(variants.half.texture, 0.15),
-          open: makeOverlay(variants.open.texture, 0.25),
-          round: makeOverlay(variants.round.texture, 0.3),
-          teeth: makeOverlay(variants.teeth.texture, 0.32),
-          smile: makeOverlay(variants.smile.texture, 0.35),
-        }
-        mouthOverlays = overlays
-        for (const overlay of Object.values(overlays)) {
-          visibility.registerOverlay('mouth', overlay)
+        if (baseSprite) {
+          const overlays = {
+            half: makeOverlay(variants.half.texture, 0.15),
+            open: makeOverlay(variants.open.texture, 0.25),
+            round: makeOverlay(variants.round.texture, 0.3),
+            teeth: makeOverlay(variants.teeth.texture, 0.32),
+            smile: makeOverlay(variants.smile.texture, 0.35),
+          }
+          mouthOverlays = overlays
+          for (const overlay of Object.values(overlays)) {
+            visibility.registerOverlay('mouth', overlay)
+          }
+        } else {
+          mouthSmileOverlay = makeOverlay(variants.smile.texture, 0.35)
+          visibility.registerOverlay('mouth', mouthSmileOverlay)
         }
       }
     } catch (err) {
@@ -685,6 +851,7 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
     ),
     ...eyeOverlays.map((entry) => entry.sprite),
     ...(mouthOverlays ? Object.values(mouthOverlays) : []),
+    ...(mouthSmileOverlay ? [mouthSmileOverlay] : []),
   ])
   if (unregistered.length) {
     console.warn(
@@ -741,6 +908,7 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
   let blinkStart = -1
   let doubleBlinkAt = -1
   const blinkDuration = 0.26
+  const mouthStateMachine = new MouthStateMachine(90, 70)
   // The character holds still by default: only the hair keeps moving. The
   // full idle (head sway, breathing, blinking) is one click away.
   let idleEnabled = false
@@ -835,6 +1003,7 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
   const tick = (ticker: { deltaMS: number }) => {
     const dt = Math.min(ticker.deltaMS / 1000, 0.05)
     idleTime += dt
+    mouthPatch?.update(dt)
     frames += 1
     const now = performance.now()
     if (now - lastFpsSample > 1000) {
@@ -970,12 +1139,9 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
     const lipWidth = clamp(shape ? shape.width : 0, -1, 1)
     const roundness = clamp(shape ? shape.roundness : 0, 0, 1)
     const teethAmount = clamp(shape ? shape.teeth : 0, 0, 1)
-    smileAmount = smooth(
-      smileAmount,
-      Math.max(smileTarget, clamp(mouthForm, 0, 1)),
-      120,
-      dt,
-    )
+    const expressionForm = clamp(mouthForm, -1, 1)
+    const smileWanted = smileTarget > 0 ? Math.max(smileTarget, expressionForm) : expressionForm
+    smileAmount = smooth(smileAmount, smileWanted, 120, dt)
 
     // The turn itself is a shader warp on the whole head group: eyes, mouth
     // and hair all move together, so the baked face and the sprite overlays
@@ -996,14 +1162,19 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
     hairLagX = smooth(hairLagX, headOffsetX, 170, dt)
     hairLagY = smooth(hairLagY, headOffsetY, 190, dt)
 
+    const smileSquint = Math.max(0, smileAmount) * 0.16
+    const eyeSquash = 1 - Math.max(0, smileAmount) * 0.22
+
     for (const node of layerNodes) {
       if (node.mesh) {
         if (node.isHair) updateHairMesh(node, ax, ay, hairLagX, hairLagY)
         continue
       }
       if (!node.sprite) continue
-      if (node.isEye && !eyeOverlays.length) {
-        node.sprite.scale.y = 0.14 + 0.86 * (1 - blinkClose)
+      if (node.isEye) {
+        // A smile narrows the eye; the closed-eye overlay on top of this is
+        // what turns it into a squint instead of a plain shrink.
+        node.sprite.scale.y = (0.14 + 0.86 * (1 - blinkClose)) * eyeSquash
       } else if (node.isMouth && !mouthOverlays) {
         node.sprite.scale.y = 0.94 + mouth * 0.35
         node.sprite.scale.x = 1 + mouth * 0.04 + mouthForm * 0.06 + lipWidth * 0.1
@@ -1011,7 +1182,6 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
       }
     }
 
-    const smileSquint = smileAmount * 0.12
     const eyeClose = clamp(blinkClose + smileSquint + expressionSquint, 0, 1)
     for (const overlay of eyeOverlays) {
       overlay.base.alpha = 1 - eyeClose
@@ -1020,23 +1190,49 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
 
     // The cavity only exists while the mouth is open. With it fully opaque the
     // dark interior leaks through the resting aperture and a closed mouth
-    // reads as a black seam.
+    // reads as a black seam. Its vertical scale follows the opening, so the
+    // teeth stay just under the upper lip instead of hiding at the top of a
+    // full-open texture.
+    // The smile overlay is a still picture of a smiling closed mouth. It is
+    // only valid while the lips are together; once speech opens the mouth the
+    // mesh takes over, with a smaller corner lift of its own.
+    const mouthOpenForSmile = clamp(mouth / 0.25, 0, 1)
+    const meshSmile =
+      smileAmount >= 0
+        ? smileAmount * mouthOpenForSmile
+        : smileAmount
+    if (mouthSmileOverlay) {
+      mouthSmileOverlay.alpha = clamp(Math.max(0, smileAmount) * (1 - mouthOpenForSmile), 0, 1)
+    }
+    const deformShape: MouthShape = {
+      viseme: shape?.viseme ?? 'rest',
+      openness: mouth,
+      width: lipWidth,
+      roundness,
+      teeth: teethAmount,
+      smile: meshSmile,
+      level: shape?.level ?? mouth,
+    }
     if (mouthCavityNode?.sprite) {
-      mouthCavityNode.sprite.alpha = clamp(mouth * 2.4, 0, 1)
+      const sprite = mouthCavityNode.sprite
+      sprite.alpha = clamp(mouth * 2.4, 0, 1)
+      if (mouthField && cavityMaxOpening) {
+        const opening = mouthOpeningWindow(mouthField.control, deformShape)
+        const ratio = clamp(opening.height / Math.max(1, cavityMaxOpening.height), 0.06, 1.5)
+        const def = mouthCavityNode.def
+        const baseCenter = def.offset.y + def.size.h / 2
+        const windowCenter = (cavityMaxOpening.top + cavityMaxOpening.bottom) / 2
+        sprite.scale.y = ratio
+        // Scale about the opening's centre, not the layer's: the texture's
+        // window is not exactly centred in its box.
+        sprite.position.y = opening.center - ratio * (windowCenter - baseCenter)
+      }
     }
 
     if (mouthMeshes.length) {
       // The continuous mouth: one weighted sum over the vertices of the mouth
       // and of the cavity behind it. Both meshes share the weights, so the
       // cavity always stays glued to the lips.
-      const deformShape: MouthShape = {
-        viseme: shape?.viseme ?? 'rest',
-        openness: mouth,
-        width: lipWidth,
-        roundness,
-        teeth: teethAmount,
-        level: shape?.level ?? mouth,
-      }
       // The cavity is only visible while the mouth is open. With it fully
       // opaque the dark interior leaks through the resting aperture and the
       // closed mouth reads as a black seam; fading it in leaves the original
@@ -1064,7 +1260,7 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
       mouthOverlays.round.alpha = roundAlpha
       mouthOverlays.teeth.alpha = teethAlpha
       mouthOverlays.smile.alpha =
-        smileAmount * (1 - Math.max(shapedOpen, roundAlpha, teethAlpha))
+        Math.max(0, smileAmount) * (1 - Math.max(shapedOpen, roundAlpha, teethAlpha))
       const widthScale = 1 + lipWidth * 0.1
       mouthOverlays.half.scale.x = widthScale
       mouthOverlays.open.scale.x = widthScale
@@ -1083,9 +1279,16 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
     setMouthOpen(value) {
       external.ParamMouthOpenY = clamp(value, 0, 1)
       mouthShape = null
+      mouthPatch?.setOpen(clamp(value, 0, 1))
     },
     setMouthShape(shape) {
       mouthShape = shape
+      if (mouthPatch) {
+        mouthPatch.setState(mouthStateMachine.update(shape, performance.now()))
+      }
+    },
+    setMouthState(id) {
+      mouthPatch?.setState(id)
     },
     setLayerVisible(layerId, visible) {
       layerVisibility.set(layerId, visible)
@@ -1107,13 +1310,14 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
       nextGazeAt = idleTime + 1.6
       if (id === 'smile') {
         external.ParamMouthForm = 0.65
+        external.ParamAngleY = 0.05
       } else if (id === 'sad') {
-        external.ParamMouthForm = -0.45
+        external.ParamMouthForm = -0.8
         external.ParamAngleY = -0.12
-        expressionSquintTarget = 0.1
+        expressionSquintTarget = 0.18
         gazeTargetY = -0.45
       } else if (id === 'angry') {
-        external.ParamMouthForm = -0.3
+        external.ParamMouthForm = -0.65
         external.ParamAngleY = -0.05
         external.ParamAngleZ = -0.05
         expressionSquintTarget = 0.26
@@ -1121,6 +1325,11 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
         external.ParamMouthOpenY = 0.55
         external.ParamAngleY = 0.12
         gazeTargetY = 0.2
+      }
+      if (mouthPatch) {
+        if (id === 'smile') mouthPatch.setState('wide')
+        else if (id === 'surprised') mouthPatch.setState('open')
+        else mouthPatch.setState(mouthStateSet?.rest ?? 'rest')
       }
     },
     playMotion(id) {
@@ -1142,6 +1351,8 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
     stopSpeaking() {
       external.ParamMouthOpenY = 0
       mouthShape = null
+      mouthPatch?.setState(mouthStateSet?.rest ?? 'rest')
+      mouthStateMachine.reset(mouthStateSet?.rest ?? 'rest')
     },
     resize() {
       fit()
