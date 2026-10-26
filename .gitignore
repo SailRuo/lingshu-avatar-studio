@@ -17,3 +17,11 @@ src-tauri/gen/
 validation/
 src/validation/
 *.avatar.zip
+
+# Tauri mobile / store / extra icon sizes (desktop build uses 32/128/256/icns/ico)
+src-tauri/icons/android/
+src-tauri/icons/ios/
+src-tauri/icons/Square*Logo.png
+src-tauri/icons/StoreLogo.png
+src-tauri/icons/64x64.png
+src-tauri/icons/128x128@2x.png
