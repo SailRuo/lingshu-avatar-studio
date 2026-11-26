@@ -1,0 +1,839 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { RouterLink } from 'vue-router'
+import { ArrowLeft, ArrowRight, Check, ImageUp, LoaderCircle, Music, Play, RotateCcw, Square, Wand2 } from 'lucide-vue-next'
+import BaseButton from '../components/ui/BaseButton.vue'
+import FaceStage from '../components/stage/FaceStage.vue'
+import LandmarkEditor from '../components/create/LandmarkEditor.vue'
+import { useProviderStore } from '../stores/useProviderStore'
+import { userMessageForError } from '../services/providers/http'
+import { openTrack, sampleTrack } from '../services/audio/openTrack'
+import { detectFaceShapes } from '../services/face25d/detect/mediapipe'
+import { closedEyesFromUpload, generateClosedEyes, proceduralClosedEyes } from '../services/face25d/closedEyes'
+import { applyForeground, findForeground, hairWeightsFor, hasTransparency, loadWorkImage } from '../services/face25d/prepare'
+import { deriveRig, parseFaceRig, sampleMouthLine, type FaceShapes } from '../services/face25d/rig'
+import type { FaceRig } from '../services/face25d/types'
+
+type Step = 1 | 2 | 3 | 4
+type ClosedSource = 'generated' | 'procedural' | 'uploaded' | 'sample'
+
+const providers = useProviderStore()
+
+const steps: Array<{ id: Step; label: string; detail: string }> = [
+  { id: 1, label: '选图', detail: '一张正脸立绘或照片' },
+  { id: 2, label: '确认五官', detail: '眼眶、瞳孔、嘴角' },
+  { id: 3, label: '闭眼图', detail: '用来眨眼' },
+  { id: 4, label: '试说话', detail: '音频驱动口型' },
+]
+const BACKGROUNDS = [
+  { id: 'paper', label: '浅色', css: '#f3efe9' },
+  { id: 'night', label: '深色', css: '#1b2130' },
+  { id: 'sky', label: '渐变', css: 'linear-gradient(180deg, #dfe9f5 0%, #f6efe6 100%)' },
+]
+
+const step = ref<Step>(1)
+const busy = ref('')
+const note = ref('')
+const cutBackground = ref(true)
+const background = ref(BACKGROUNDS[0].css)
+
+const source = shallowRef<HTMLCanvasElement | null>(null)
+const work = shallowRef<HTMLCanvasElement | null>(null)
+const workUrl = ref('')
+const workPixels = shallowRef<ImageData | null>(null)
+const shapes = ref<FaceShapes | null>(null)
+const tunedRig = shallowRef<FaceRig | null>(null)
+const hairWeights = shallowRef<number[] | undefined>(undefined)
+
+const closed = shallowRef<HTMLCanvasElement | null>(null)
+const closedSource = ref<ClosedSource | null>(null)
+const closedFor = ref('')
+const closedNote = ref('')
+const closedUrl = ref('')
+
+const previewOpen = ref(0)
+const stage = ref<InstanceType<typeof FaceStage> | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+const closedInput = ref<HTMLInputElement | null>(null)
+const audioInput = ref<HTMLInputElement | null>(null)
+let abort: AbortController | null = null
+
+const rig = computed<FaceRig | null>(() => {
+  if (tunedRig.value) return tunedRig.value
+  const canvas = work.value
+  if (!shapes.value || !canvas) return null
+  const line = workPixels.value ? sampleMouthLine(workPixels.value, shapes.value.mouth) : undefined
+  const derived = deriveRig(shapes.value, canvas.width, canvas.height, line ? { line } : {})
+  if (hairWeights.value) derived.hairWeights = hairWeights.value
+  return derived
+})
+const eyesKey = computed(() => JSON.stringify(shapes.value?.eyes ?? null))
+const closedStale = computed(() => Boolean(closed.value) && closedSource.value !== 'uploaded' && closedFor.value !== eyesKey.value)
+
+function setWork(canvas: HTMLCanvasElement): void {
+  work.value = canvas
+  workUrl.value = canvas.toDataURL('image/png')
+  workPixels.value = canvas.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, canvas.width, canvas.height)
+}
+
+function setClosed(canvas: HTMLCanvasElement, from: ClosedSource): void {
+  closed.value = canvas
+  closedSource.value = from
+  closedFor.value = eyesKey.value
+  closedUrl.value = canvas.toDataURL('image/png')
+}
+
+function resetCharacter(): void {
+  abort?.abort()
+  stopAudio()
+  shapes.value = null
+  tunedRig.value = null
+  hairWeights.value = undefined
+  closed.value = null
+  closedSource.value = null
+  closedFor.value = ''
+  closedUrl.value = ''
+  closedNote.value = ''
+  note.value = ''
+}
+
+async function pickFile(event: Event): Promise<void> {
+  const file = (event.target as HTMLInputElement).files?.[0]
+  ;(event.target as HTMLInputElement).value = ''
+  if (file) await loadImage(file)
+}
+
+async function onDrop(event: DragEvent): Promise<void> {
+  const file = event.dataTransfer?.files?.[0]
+  if (file?.type.startsWith('image/')) await loadImage(file)
+}
+
+async function loadImage(file: Blob): Promise<void> {
+  resetCharacter()
+  busy.value = '正在读取图片…'
+  try {
+    const canvas = await loadWorkImage(file)
+    source.value = canvas
+    let cutNote = ''
+    let result = canvas
+    if (cutBackground.value && !hasTransparency(canvas)) {
+      busy.value = '正在去掉背景…'
+      const found = await findForeground(canvas)
+      if (found) {
+        result = applyForeground(canvas, found.mask)
+        cutNote = `已用「${found.method}」去掉背景。`
+      } else {
+        cutNote = '没能去掉背景，先保留原图背景。'
+      }
+    }
+    setWork(result)
+    step.value = 2
+    busy.value = '正在识别五官…'
+    const detected = await detectFaceShapes(canvas)
+    if (detected && detected.confidence >= 0.6) {
+      shapes.value = { eyes: detected.eyes, brows: detected.brows, mouth: detected.mouth }
+      note.value = `${cutNote}已自动找到五官，请放大检查一下，再看右边预览里眼睛跟随鼠标是否自然。`
+    } else {
+      note.value = `${cutNote}没有自动认出五官（二次元角色常见），请按提示点 10 下。`
+    }
+  } catch (err) {
+    note.value = err instanceof Error ? err.message : '图片读取失败'
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function loadSample(): Promise<void> {
+  resetCharacter()
+  busy.value = '正在载入示例…'
+  try {
+    const [rest, restClosed, rigJson] = await Promise.all([
+      fetch('/watermelon/rest.png').then((r) => r.blob()),
+      fetch('/watermelon/rest-closed.png').then((r) => r.blob()),
+      fetch('/watermelon/rig.json').then((r) => r.json()),
+    ])
+    const tuned = parseFaceRig(rigJson)
+    let [open, shut] = await Promise.all([loadWorkImage(rest, tuned.width), loadWorkImage(restClosed, tuned.width)])
+    source.value = open
+    const found = cutBackground.value ? await findForeground(open) : null
+    if (found) {
+      open = applyForeground(open, found.mask)
+      shut = applyForeground(shut, found.mask)
+    }
+    setWork(open)
+    tunedRig.value = tuned
+    shapes.value = {
+      eyes: [tuned.eyes[0], tuned.eyes[1]],
+      brows: [tuned.brows[0], tuned.brows[1]],
+      mouth: { left: tuned.mouth.left, right: tuned.mouth.right },
+    }
+    setClosed(shut, 'sample')
+    step.value = 2
+    note.value = '示例角色的五官是手工标好的。拖动任何一个点后，会改用自动推算的参数。'
+  } catch (err) {
+    note.value = err instanceof Error ? err.message : '示例载入失败'
+  } finally {
+    busy.value = ''
+  }
+}
+
+function onShapes(value: FaceShapes): void {
+  shapes.value = value
+  tunedRig.value = null
+}
+
+function restartClicks(): void {
+  shapes.value = null
+  tunedRig.value = null
+}
+
+async function redetect(): Promise<void> {
+  if (!source.value) return
+  busy.value = '正在识别五官…'
+  const detected = await detectFaceShapes(source.value)
+  busy.value = ''
+  if (detected) {
+    onShapes({ eyes: detected.eyes, brows: detected.brows, mouth: detected.mouth })
+    note.value = detected.confidence >= 0.6 ? '已重新识别。' : '识别结果不太可靠，请仔细检查或改用点选。'
+  } else {
+    note.value = '没有认出人脸，请用点选。'
+  }
+}
+
+async function goClosedEyes(): Promise<void> {
+  if (!rig.value || !work.value) return
+  step.value = 3
+  if (!tunedRig.value && !hairWeights.value) {
+    busy.value = '正在找头发…'
+    hairWeights.value = await hairWeightsFor(source.value ?? work.value, rig.value).catch(() => undefined)
+    busy.value = ''
+  }
+  if (!closed.value || closedStale.value) await makeClosedEyes()
+}
+
+async function makeClosedEyes(): Promise<void> {
+  const canvas = work.value
+  const eyes = shapes.value?.eyes
+  if (!canvas || !eyes) return
+  const provider = providers.roleProvider('image')
+  if (!provider || !providers.isRoleReady('image') || !provider.supportsEdit) {
+    setClosed(proceduralClosedEyes(canvas, eyes), 'procedural')
+    closedNote.value = '没有可用的图像编辑服务商，先用程序画的闭眼。配好服务商后可以点「重新生成」。'
+    return
+  }
+  abort?.abort()
+  abort = new AbortController()
+  busy.value = '正在生成闭眼图（通常 10～60 秒）…'
+  closedNote.value = ''
+  try {
+    const apiKey = (await providers.getKey(provider.id)) ?? ''
+    const result = await generateClosedEyes({
+      rest: canvas,
+      eyes,
+      provider,
+      apiKey,
+      model: providers.roleModel('image') || undefined,
+      signal: abort.signal,
+      onAttempt: (attempt, why) => {
+        busy.value = attempt > 1 ? `第一次没通过（${why}），换个说法再试…` : busy.value
+      },
+    })
+    setClosed(result.canvas, 'generated')
+    closedNote.value = '闭眼图已生成，只替换了眼睛区域。'
+  } catch (err) {
+    if (abort?.signal.aborted) return
+    setClosed(proceduralClosedEyes(canvas, eyes), 'procedural')
+    closedNote.value = `生成没成功（${userMessageForError(err)}），已改用程序画的闭眼，可以重试。`
+  } finally {
+    busy.value = ''
+  }
+}
+
+function useProcedural(): void {
+  if (!work.value || !shapes.value) return
+  abort?.abort()
+  setClosed(proceduralClosedEyes(work.value, shapes.value.eyes), 'procedural')
+  closedNote.value = '已改用程序画的闭眼。'
+}
+
+async function pickClosed(event: Event): Promise<void> {
+  const file = (event.target as HTMLInputElement).files?.[0]
+  ;(event.target as HTMLInputElement).value = ''
+  if (!file || !work.value) return
+  setClosed(await closedEyesFromUpload(file, work.value.width, work.value.height), 'uploaded')
+  closedNote.value = '已使用上传的闭眼图。它需要和原图同样构图。'
+}
+
+function blinkNow(): void {
+  stage.value?.runtime?.blink()
+}
+
+// Audio
+const audio = shallowRef<HTMLAudioElement | null>(null)
+const track = shallowRef<Float32Array | null>(null)
+const audioName = ref('')
+const playing = ref(false)
+let audioUrl = ''
+
+async function loadAudio(blob: Blob, name: string): Promise<void> {
+  stopAudio()
+  busy.value = '正在分析音频…'
+  try {
+    const ctx = new AudioContext()
+    const decoded = await ctx.decodeAudioData(await blob.arrayBuffer())
+    void ctx.close()
+    track.value = openTrack(decoded.getChannelData(0), decoded.sampleRate)
+    if (audioUrl) URL.revokeObjectURL(audioUrl)
+    audioUrl = URL.createObjectURL(blob)
+    const el = new Audio(audioUrl)
+    el.addEventListener('ended', () => {
+      playing.value = false
+    })
+    audio.value = el
+    audioName.value = name
+  } catch (err) {
+    note.value = `音频读取失败：${err instanceof Error ? err.message : ''}`
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function useSampleAudio(): Promise<void> {
+  const blob = await fetch('/samples/speech.mp3').then((r) => r.blob())
+  await loadAudio(blob, '示例：一段 18 秒的中文朗读')
+}
+
+async function pickAudio(event: Event): Promise<void> {
+  const file = (event.target as HTMLInputElement).files?.[0]
+  ;(event.target as HTMLInputElement).value = ''
+  if (file) await loadAudio(file, file.name)
+}
+
+async function play(): Promise<void> {
+  const el = audio.value
+  const runtime = stage.value?.runtime
+  if (!el || !track.value || !runtime) return
+  runtime.resetTalk()
+  el.currentTime = 0
+  await el.play()
+  playing.value = true
+  runtime.setMouthSource(() => (playing.value && track.value ? sampleTrack(track.value, el.currentTime) : 0))
+}
+
+function stopAudio(): void {
+  audio.value?.pause()
+  playing.value = false
+}
+
+watch(step, (value) => {
+  if (value !== 4) stopAudio()
+  if (value !== 2) previewOpen.value = 0
+})
+
+function goStep(target: Step): void {
+  if (target === 1) step.value = 1
+  else if (target === 2 && work.value) step.value = 2
+  else if (target === 3 && rig.value) void goClosedEyes()
+  else if (target === 4 && closed.value) step.value = 4
+}
+
+onBeforeUnmount(() => {
+  abort?.abort()
+  stopAudio()
+  if (audioUrl) URL.revokeObjectURL(audioUrl)
+})
+</script>
+
+<template>
+  <div class="create">
+    <header class="create-head">
+      <div>
+        <p class="av-kicker">Image to avatar</p>
+        <h1 class="create-title av-title">从一张图做数字人</h1>
+        <p class="create-sub">选图 → 确认五官 → 生成闭眼图 → 用音频让 TA 说话（这一版还不能保存）</p>
+      </div>
+      <RouterLink to="/" class="back-link"><ArrowLeft :size="14" /> 返回工作室</RouterLink>
+    </header>
+
+    <div class="create-layout">
+      <section class="wizard">
+        <nav class="stepper" aria-label="创建步骤">
+          <button
+            v-for="item in steps"
+            :key="item.id"
+            type="button"
+            class="step"
+            :class="{ 'is-current': step === item.id, 'is-done': step > item.id }"
+            @click="goStep(item.id)"
+          >
+            <span class="step-number">
+              <Check v-if="step > item.id" :size="12" />
+              <template v-else>{{ item.id }}</template>
+            </span>
+            <span class="step-copy">
+              <span class="step-label">{{ item.label }}</span>
+              <span class="step-detail">{{ item.detail }}</span>
+            </span>
+          </button>
+        </nav>
+
+        <div class="wizard-card av-card">
+          <p v-if="busy" class="busy"><LoaderCircle :size="14" class="spin" /> {{ busy }}</p>
+
+          <template v-if="step === 1">
+            <p v-if="note" class="note">{{ note }}</p>
+            <label class="drop" @dragover.prevent @drop.prevent="onDrop">
+              <ImageUp :size="28" />
+              <span class="drop-title">拖一张图到这里，或点击选择</span>
+              <span class="drop-hint">正脸、眼睛睁开、嘴巴闭着的半身像效果最好。二次元立绘和真人照片都可以。</span>
+              <input ref="fileInput" type="file" accept="image/*" hidden @change="pickFile" />
+            </label>
+            <div class="row">
+              <label class="check">
+                <input v-model="cutBackground" type="checkbox" />
+                去掉背景（头动时背景不会被拉扯）
+              </label>
+              <BaseButton size="sm" variant="ghost" @click="loadSample">用示例角色：抱西瓜</BaseButton>
+            </div>
+          </template>
+
+          <template v-else-if="step === 2 && work">
+            <p v-if="note" class="note">{{ note }}</p>
+            <LandmarkEditor
+              :image-url="workUrl"
+              :width="work.width"
+              :height="work.height"
+              :model-value="shapes"
+              @update:model-value="onShapes"
+            />
+            <div class="row">
+              <div class="row-left">
+                <BaseButton size="sm" variant="ghost" @click="restartClicks">
+                  <template #icon><RotateCcw :size="14" /></template>
+                  重新点选
+                </BaseButton>
+                <BaseButton size="sm" variant="ghost" @click="redetect">
+                  <template #icon><Wand2 :size="14" /></template>
+                  自动识别
+                </BaseButton>
+              </div>
+              <BaseButton variant="primary" :disabled="!rig" @click="goClosedEyes">
+                下一步：闭眼图
+                <ArrowRight :size="14" />
+              </BaseButton>
+            </div>
+          </template>
+
+          <template v-else-if="step === 3 && work">
+            <p v-if="closedNote" class="note">{{ closedNote }}</p>
+            <div class="pair">
+              <figure>
+                <img :src="workUrl" alt="睁眼" />
+                <figcaption>睁眼（原图）</figcaption>
+              </figure>
+              <figure>
+                <img v-if="closedUrl" :src="closedUrl" alt="闭眼" />
+                <div v-else class="pair-empty" />
+                <figcaption>
+                  闭眼
+                  <span v-if="closedSource === 'generated'">· 模型生成</span>
+                  <span v-else-if="closedSource === 'procedural'">· 程序画的</span>
+                  <span v-else-if="closedSource === 'uploaded'">· 上传</span>
+                  <span v-else-if="closedSource === 'sample'">· 示例自带</span>
+                </figcaption>
+              </figure>
+            </div>
+            <div class="row">
+              <div class="row-left">
+                <BaseButton size="sm" variant="ghost" :disabled="Boolean(busy)" @click="makeClosedEyes">重新生成</BaseButton>
+                <BaseButton size="sm" variant="ghost" @click="useProcedural">用程序画的</BaseButton>
+                <BaseButton size="sm" variant="ghost" @click="closedInput?.click()">上传闭眼图</BaseButton>
+                <BaseButton size="sm" variant="ghost" @click="blinkNow">眨一下看看</BaseButton>
+                <input ref="closedInput" type="file" accept="image/*" hidden @change="pickClosed" />
+              </div>
+              <BaseButton variant="primary" :disabled="!closed || Boolean(busy)" @click="step = 4">
+                下一步：试说话
+                <ArrowRight :size="14" />
+              </BaseButton>
+            </div>
+          </template>
+
+          <template v-else-if="step === 4">
+            <p class="note">选一段语音，右边的角色会按声音的大小张嘴，同时眨眼、轻轻晃动，眼睛跟着鼠标走。</p>
+            <div class="row-left">
+              <BaseButton size="sm" @click="useSampleAudio">
+                <template #icon><Music :size="14" /></template>
+                用示例音频
+              </BaseButton>
+              <BaseButton size="sm" @click="audioInput?.click()">
+                <template #icon><Music :size="14" /></template>
+                选本地音频
+              </BaseButton>
+              <input ref="audioInput" type="file" accept="audio/*" hidden @change="pickAudio" />
+            </div>
+            <div v-if="audioName" class="audio-row">
+              <span class="audio-name">{{ audioName }}</span>
+              <BaseButton v-if="!playing" variant="primary" @click="play">
+                <template #icon><Play :size="14" /></template>
+                播放
+              </BaseButton>
+              <BaseButton v-else @click="stopAudio">
+                <template #icon><Square :size="14" /></template>
+                停止
+              </BaseButton>
+            </div>
+          </template>
+        </div>
+      </section>
+
+      <aside class="preview av-card">
+        <div class="preview-head">
+          <span class="av-kicker">Live preview</span>
+          <div class="swatches">
+            <button
+              v-for="bg in BACKGROUNDS"
+              :key="bg.id"
+              type="button"
+              class="swatch"
+              :class="{ 'is-on': background === bg.css }"
+              :style="{ background: bg.css }"
+              :title="bg.label"
+              @click="background = bg.css"
+            />
+          </div>
+        </div>
+        <div class="preview-stage" :style="work ? { aspectRatio: `${work.width} / ${work.height}` } : undefined">
+          <FaceStage
+            v-if="rig && work"
+            ref="stage"
+            :rig="rig"
+            :rest="work"
+            :rest-closed="closed ?? work"
+            :background="background"
+            :mouth-open="previewOpen"
+          />
+          <p v-else class="preview-empty">选好图、标好五官后，这里会实时显示效果。</p>
+        </div>
+        <label v-if="step === 2 && rig" class="slider">
+          张嘴预览
+          <input v-model.number="previewOpen" type="range" min="0" max="1" step="0.01" />
+        </label>
+        <p v-if="rig" class="preview-hint">把鼠标移到窗口各处，看瞳孔是否始终在眼眶里、边缘没有白边。</p>
+      </aside>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.create {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.create-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.create-title {
+  font-size: clamp(30px, 4vw, 44px);
+  margin: 6px 0 8px;
+}
+
+.create-sub {
+  color: var(--av-muted);
+  font-size: 13px;
+}
+
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--av-muted);
+  font-size: 12px;
+}
+
+.create-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(320px, 1fr);
+  gap: 22px;
+  align-items: start;
+}
+
+.wizard {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.stepper {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--av-muted);
+  text-align: left;
+  cursor: pointer;
+}
+
+.step.is-current {
+  border-color: var(--av-border-strong);
+  background: var(--av-panel-raised);
+  color: var(--av-text);
+}
+
+.step.is-done {
+  color: var(--av-text-soft);
+}
+
+.step-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid var(--av-border-strong);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.step.is-current .step-number {
+  border-color: var(--av-accent);
+  color: var(--av-accent-strong);
+}
+
+.step-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.step-label {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.step-detail {
+  font-size: 11px;
+  color: var(--av-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wizard-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+}
+
+.busy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--av-accent-strong);
+  font-size: 13px;
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.note {
+  color: var(--av-text-soft);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 48px 20px;
+  border: 1px dashed var(--av-border-strong);
+  border-radius: var(--av-radius);
+  color: var(--av-text-soft);
+  text-align: center;
+  cursor: pointer;
+}
+
+.drop:hover {
+  border-color: var(--av-accent);
+}
+
+.drop-title {
+  font-size: 15px;
+  color: var(--av-text);
+}
+
+.drop-hint {
+  font-size: 12px;
+  color: var(--av-muted);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.row-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--av-text-soft);
+  font-size: 13px;
+}
+
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.pair figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pair img,
+.pair-empty {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: contain;
+  border-radius: var(--av-radius-sm);
+  background: #f3efe9;
+}
+
+.pair figcaption {
+  color: var(--av-muted);
+  font-size: 12px;
+}
+
+.audio-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--av-radius-sm);
+  background: var(--av-panel-raised);
+}
+
+.audio-name {
+  color: var(--av-text-soft);
+  font-size: 13px;
+}
+
+.preview {
+  position: sticky;
+  top: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+
+.preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.swatches {
+  display: flex;
+  gap: 6px;
+}
+
+.swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 2px solid var(--av-border-strong);
+  cursor: pointer;
+}
+
+.swatch.is-on {
+  border-color: var(--av-accent);
+}
+
+.preview-stage {
+  width: 100%;
+  aspect-ratio: 1;
+  max-height: 72vh;
+  border-radius: var(--av-radius-sm);
+  overflow: hidden;
+  background: var(--av-bg-soft);
+}
+
+.preview-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 24px;
+  color: var(--av-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.slider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--av-text-soft);
+  font-size: 12px;
+}
+
+.slider input {
+  flex: 1;
+}
+
+.preview-hint {
+  color: var(--av-faint);
+  font-size: 12px;
+}
+
+@media (max-width: 960px) {
+  .create-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .preview {
+    position: static;
+  }
+}
+</style>

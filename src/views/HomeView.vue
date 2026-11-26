@@ -5,6 +5,7 @@ import {
   ArrowRight,
   ChevronRight,
   Image,
+  ImageUp,
   KeyRound,
   Plus,
   ScanFace,
@@ -107,6 +108,12 @@ onMounted(async () => {
             <BaseButton variant="primary" size="lg">
               <template #icon><Sparkles :size="16" /></template>
               开始创建
+            </BaseButton>
+          </RouterLink>
+          <RouterLink to="/create/image">
+            <BaseButton size="lg">
+              <template #icon><ImageUp :size="16" /></template>
+              从一张图开始
             </BaseButton>
           </RouterLink>
           <BaseButton size="lg" @click="fileInput?.click()">

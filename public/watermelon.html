@@ -686,7 +686,7 @@
         return
       }
 
-      const SPEECH = '/demo-pack/speech.mp3'
+      const SPEECH = '/samples/speech.mp3'
       const decoded = await fetch(SPEECH)
         .then((r) => r.arrayBuffer())
         .then((bytes) => new (window.AudioContext || window.webkitAudioContext)().decodeAudioData(bytes))

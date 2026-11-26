@@ -96,7 +96,7 @@ function shiftLead(track: Float32Array): Float32Array {
   return Float32Array.from({ length: track.length }, (_, i) => track[i + LEAD] ?? 0)
 }
 
-function levelTrack(samples: Float32Array, sampleRate: number): Float32Array {
+export function levelTrack(samples: Float32Array, sampleRate: number): Float32Array {
   const hop = Math.max(1, Math.round(sampleRate / FPS))
   const n = Math.ceil(samples.length / hop)
   const low = 1 - Math.exp((-2 * Math.PI * 1500) / sampleRate)
