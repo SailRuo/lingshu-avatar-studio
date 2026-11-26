@@ -1,0 +1,446 @@
+{
+  "canvas": {
+    "height": 1536,
+    "pivot": {
+      "x": 571,
+      "y": 1443.84
+    },
+    "width": 1142
+  },
+  "capabilities": {
+    "blink": "warp",
+    "hair": true,
+    "layered": true,
+    "mouth": "texture"
+  },
+  "createdAt": 1792675086867,
+  "expressions": [],
+  "files": {
+    "persona": "persona.json",
+    "rig": "rig.json",
+    "thumbnail": "thumbnail.png"
+  },
+  "format": "lingshu-avatar",
+  "formatVersion": 1,
+  "id": "chr_93cfc725e2434f",
+  "layerOrder": [
+    "body",
+    "head",
+    "hairBack",
+    "eyeL",
+    "eyeR",
+    "mouth",
+    "hairFront"
+  ],
+  "layers": {
+    "body": {
+      "defaultTexture": "tex_body",
+      "depth": 0.2,
+      "id": "body",
+      "nameZh": "身体与衣领",
+      "offset": {
+        "x": 52.66,
+        "y": 707.7982230167236
+      },
+      "opacity": 1,
+      "parent": "body",
+      "pivot": {
+        "x": 571,
+        "y": 1443.84
+      },
+      "size": {
+        "h": 828.2017769832764,
+        "w": 1036.68
+      },
+      "textures": {
+        "default": "tex_body"
+      },
+      "z": 10
+    },
+    "eyeL": {
+      "defaultTexture": "tex_eyeL",
+      "depth": 0.65,
+      "id": "eyeL",
+      "nameZh": "左眼",
+      "offset": {
+        "x": 437,
+        "y": 493
+      },
+      "opacity": 1,
+      "parent": "head",
+      "pivot": {
+        "x": 476.2164398928483,
+        "y": 514.329216003418
+      },
+      "size": {
+        "h": 38,
+        "w": 81
+      },
+      "textures": {
+        "default": "tex_eyeL"
+      },
+      "z": 27
+    },
+    "eyeR": {
+      "defaultTexture": "tex_eyeR",
+      "depth": 0.65,
+      "id": "eyeR",
+      "nameZh": "右眼",
+      "offset": {
+        "x": 620,
+        "y": 496
+      },
+      "opacity": 1,
+      "parent": "head",
+      "pivot": {
+        "x": 661.3616088430086,
+        "y": 517.1516647338867
+      },
+      "size": {
+        "h": 38,
+        "w": 79
+      },
+      "textures": {
+        "default": "tex_eyeR"
+      },
+      "z": 28
+    },
+    "hairBack": {
+      "defaultTexture": "tex_hairBack",
+      "depth": 0.35,
+      "id": "hairBack",
+      "nameZh": "后发",
+      "offset": {
+        "x": 206,
+        "y": 104
+      },
+      "opacity": 1,
+      "parent": "head",
+      "pivot": {
+        "x": 570.7717436154684,
+        "y": 799.3757121948242
+      },
+      "size": {
+        "h": 687,
+        "w": 731
+      },
+      "textures": {
+        "default": "tex_hairBack"
+      },
+      "z": 26
+    },
+    "hairFront": {
+      "defaultTexture": "tex_hairFront",
+      "depth": 1.15,
+      "id": "hairFront",
+      "nameZh": "前发",
+      "offset": {
+        "x": 391,
+        "y": 384
+      },
+      "opacity": 1,
+      "parent": "head",
+      "pivot": {
+        "x": 570.7717436154684,
+        "y": 385.5611034667969
+      },
+      "size": {
+        "h": 261,
+        "w": 351
+      },
+      "textures": {
+        "default": "tex_hairFront"
+      },
+      "z": 31
+    },
+    "head": {
+      "defaultTexture": "tex_head",
+      "depth": 0.6,
+      "id": "head",
+      "nameZh": "头部",
+      "offset": {
+        "x": 147.51999999999998,
+        "y": 32.17622316894531
+      },
+      "opacity": 1,
+      "parent": "head",
+      "pivot": {
+        "x": 570.7717436154684,
+        "y": 799.3757121948242
+      },
+      "size": {
+        "h": 725.0400469482422,
+        "w": 847.96
+      },
+      "textures": {
+        "default": "tex_head"
+      },
+      "z": 20
+    },
+    "mouth": {
+      "defaultTexture": "tex_mouth",
+      "depth": 0.65,
+      "id": "mouth",
+      "nameZh": "嘴",
+      "offset": {
+        "x": 523,
+        "y": 651
+      },
+      "opacity": 1,
+      "parent": "head",
+      "pivot": {
+        "x": 569.4505702495575,
+        "y": 665.3586479187012
+      },
+      "size": {
+        "h": 33,
+        "w": 95
+      },
+      "textures": {
+        "default": "tex_mouth"
+      },
+      "z": 29
+    }
+  },
+  "name": "小栗",
+  "notes": [
+    "已使用 RMBG-1.4 抠取前景。"
+  ],
+  "source": {
+    "model": "sensenova-u1.5-lite",
+    "prompt": "front-facing bust portrait of a single original character, centered, symmetrical, head fully inside frame, shoulders visible, soft anime cel shading, warm cinematic light, 焦糖色微卷短发，别着贝壳发夹, 蜜糖色眼睛，笑起来弯成月牙, 米色针织开衫，白色围裙，袖口挽起, 奶油白、焦糖棕、海盐蓝, 海边小咖啡店的店员，笑起来很亮，喜欢给客人推荐当天的心情特调。对海风和甜点都没有抵抗力。 eyes fully open, mouth closed, neutral expression, clean solid light-gray background, soft even lighting, high detail, 2.5D anime key visual, crisp line art, separated hair silhouette, no hands, no props, no text, no watermark. Avoid: three-quarter view, side profile, looking away, cropped head, multiple characters, hands, arms raised, complex background, text, watermark, signature, logo, open mouth, closed eyes, extreme perspective, fisheye, heavy motion blur, accessories covering eyes.",
+    "providerId": "sensenova",
+    "spec": {
+      "aspect": "3:4",
+      "description": "海边小咖啡店的店员，笑起来很亮，喜欢给客人推荐当天的心情特调。对海风和甜点都没有抵抗力。",
+      "eyes": "蜜糖色眼睛，笑起来弯成月牙",
+      "hair": "焦糖色微卷短发，别着贝壳发夹",
+      "name": "小栗",
+      "outfit": "米色针织开衫，白色围裙，袖口挽起",
+      "palette": "奶油白、焦糖棕、海盐蓝",
+      "style": "soft anime cel shading, warm cinematic light"
+    },
+    "variantMode": "none"
+  },
+  "textures": {
+    "tex_body": {
+      "bbox": {
+        "h": 828.2017769832764,
+        "w": 1036.68,
+        "x": 52.66,
+        "y": 707.7982230167236
+      },
+      "file": "layers/body.png"
+    },
+    "tex_eyeL": {
+      "bbox": {
+        "h": 38,
+        "w": 81,
+        "x": 437,
+        "y": 493
+      },
+      "file": "layers/eyeL.png"
+    },
+    "tex_eyeR": {
+      "bbox": {
+        "h": 38,
+        "w": 79,
+        "x": 620,
+        "y": 496
+      },
+      "file": "layers/eyeR.png"
+    },
+    "tex_hairBack": {
+      "bbox": {
+        "h": 687,
+        "w": 731,
+        "x": 206,
+        "y": 104
+      },
+      "file": "layers/hairBack.png"
+    },
+    "tex_hairFront": {
+      "bbox": {
+        "h": 261,
+        "w": 351,
+        "x": 391,
+        "y": 384
+      },
+      "file": "layers/hairFront.png"
+    },
+    "tex_head": {
+      "bbox": {
+        "h": 725.0400469482422,
+        "w": 847.96,
+        "x": 147.51999999999998,
+        "y": 32.17622316894531
+      },
+      "file": "layers/head.png"
+    },
+    "tex_mouth": {
+      "bbox": {
+        "h": 33,
+        "w": 95,
+        "x": 523,
+        "y": 651
+      },
+      "file": "layers/mouth.png"
+    },
+    "tex_mouthState_rest": {
+      "file": "layers/mouthState_rest.png",
+      "bbox": {
+        "x": 502,
+        "y": 633,
+        "w": 137,
+        "h": 109
+      }
+    },
+    "tex_mouthState_half": {
+      "file": "layers/mouthState_half.png",
+      "bbox": {
+        "x": 502,
+        "y": 633,
+        "w": 137,
+        "h": 109
+      }
+    },
+    "tex_mouthState_open": {
+      "file": "layers/mouthState_open.png",
+      "bbox": {
+        "x": 502,
+        "y": 633,
+        "w": 137,
+        "h": 109
+      }
+    },
+    "tex_mouthState_purse": {
+      "file": "layers/mouthState_purse.png",
+      "bbox": {
+        "x": 502,
+        "y": 633,
+        "w": 137,
+        "h": 109
+      }
+    },
+    "tex_mouthState_round": {
+      "file": "layers/mouthState_round.png",
+      "bbox": {
+        "x": 502,
+        "y": 633,
+        "w": 137,
+        "h": 109
+      }
+    },
+    "tex_mouthState_wide": {
+      "file": "layers/mouthState_wide.png",
+      "bbox": {
+        "x": 502,
+        "y": 633,
+        "w": 137,
+        "h": 109
+      }
+    },
+    "tex_mouthState_teeth": {
+      "file": "layers/mouthState_teeth.png",
+      "bbox": {
+        "x": 502,
+        "y": 633,
+        "w": 137,
+        "h": 109
+      }
+    },
+    "tex_mouthState_frown": {
+      "file": "layers/mouthState_frown.png",
+      "bbox": {
+        "x": 502,
+        "y": 633,
+        "w": 137,
+        "h": 109
+      }
+    }
+  },
+  "tier": "full",
+  "updatedAt": 1794635665197,
+  "mouthStates": {
+    "pivot": {
+      "x": 570.5,
+      "y": 624.6
+    },
+    "crossfadeMs": 45,
+    "rest": "rest",
+    "states": {
+      "rest": {
+        "layer": "mouthState_rest",
+        "box": {
+          "x": 502,
+          "y": 633,
+          "w": 137,
+          "h": 109
+        }
+      },
+      "half": {
+        "layer": "mouthState_half",
+        "box": {
+          "x": 502,
+          "y": 633,
+          "w": 137,
+          "h": 109
+        }
+      },
+      "open": {
+        "layer": "mouthState_open",
+        "box": {
+          "x": 502,
+          "y": 633,
+          "w": 137,
+          "h": 109
+        }
+      },
+      "round": {
+        "layer": "mouthState_round",
+        "box": {
+          "x": 502,
+          "y": 633,
+          "w": 137,
+          "h": 109
+        }
+      },
+      "purse": {
+        "layer": "mouthState_purse",
+        "box": {
+          "x": 502,
+          "y": 633,
+          "w": 137,
+          "h": 109
+        }
+      },
+      "wide": {
+        "layer": "mouthState_wide",
+        "box": {
+          "x": 502,
+          "y": 633,
+          "w": 137,
+          "h": 109
+        }
+      },
+      "teeth": {
+        "layer": "mouthState_teeth",
+        "box": {
+          "x": 502,
+          "y": 633,
+          "w": 137,
+          "h": 109
+        }
+      },
+      "frown": {
+        "layer": "mouthState_frown",
+        "box": {
+          "x": 502,
+          "y": 633,
+          "w": 137,
+          "h": 109
+        }
+      }
+    }
+  }
+}

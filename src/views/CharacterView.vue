@@ -175,7 +175,9 @@ function startMouthLoop() {
       stageRef.value?.setMouthOpen(0)
       return
     }
-    stageRef.value?.setMouthShape(speech.mouthShape())
+    const plate = speech.mouthState()
+    if (plate && mouthStateCount.value >= 2) stageRef.value?.setMouthState(plate)
+    else stageRef.value?.setMouthShape(speech.mouthShape())
     mouthFrame = requestAnimationFrame(tick)
   }
   mouthFrame = requestAnimationFrame(tick)
@@ -356,10 +358,12 @@ const MOUTH_STATE_LABELS: Record<MouthStateId, string> = {
   half: '微开',
   open: '张嘴',
   round: '圆唇',
+  purse: '撮唇',
   wide: '微笑',
   teeth: '露齿',
+  frown: '撇嘴',
 }
-const MOUTH_STATE_ORDER: MouthStateId[] = ['rest', 'half', 'open', 'round', 'wide', 'teeth']
+const MOUTH_STATE_ORDER: MouthStateId[] = ['rest', 'half', 'open', 'round', 'purse', 'wide', 'teeth', 'frown']
 
 function disposeMouthStateUrls() {
   for (const item of mouthStateUrls.value) URL.revokeObjectURL(item.url)
@@ -410,7 +414,7 @@ async function buildMouthStates(states?: MouthStateId[]) {
   mouthBusy.value = true
   mouthStatus.value = states?.length
     ? `正在重画 ${states.length} 个嘴型…`
-    : '正在生成嘴型（约 5 次图像编辑）…'
+    : '正在生成 4 张说话嘴型…'
   try {
     const result = await generateMouthStates({
       record: current,
@@ -426,9 +430,12 @@ async function buildMouthStates(states?: MouthStateId[]) {
     await characters.save(result.record)
     refreshMouthStateUrls()
     stageKey.value += 1
-    if (result.failed.length) {
+    const speaking = result.generated.filter((id) => id !== 'rest')
+    if (!speaking.length) {
+      ui.notify('四张说话的嘴都没画成，现在还是原来的嘴。请再点一次。', 'error', 8000)
+    } else if (result.failed.length) {
       ui.notify(
-        `嘴型生成完成，${result.failed.length} 个失败：${result.failed
+        `有 ${result.failed.length} 张没画成：${result.failed
           .map((id) => MOUTH_STATE_LABELS[id])
           .join('、')}`,
         'error',
@@ -829,7 +836,7 @@ onBeforeUnmount(() => {
         <div v-if="record.manifest.layers.mouth" class="mouth-state-panel">
           <div class="mouth-state-head">
             <span>嘴型贴图</span>
-            <small v-if="mouthStateCount">{{ mouthStateCount }} / 6</small>
+            <small v-if="mouthStateCount">{{ mouthStateCount }} 张</small>
             <BaseButton
               v-if="!mouthStateCount"
               size="sm"
@@ -837,7 +844,7 @@ onBeforeUnmount(() => {
               :disabled="!imageReady"
               @click="buildMouthStates()"
             >
-              生成嘴型
+              生成说话嘴型
             </BaseButton>
             <button
               v-else
@@ -873,7 +880,7 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="mouthStatus" class="mouth-state-status">{{ mouthStatus }}</p>
           <p v-else-if="!mouthStateCount" class="mouth-state-hint">
-            用生图模型生成 6 个嘴型，运行时按音量切换，替代口型形变。
+            按这张脸生成张开、扁圆、露齿、撮唇四张嘴，贴回原来的唇线。说话时只看声音：音量决定张多大，频谱决定圆还是扁。
           </p>
         </div>
         <span v-if="speaking" class="speaking-badge"><span class="live-dot" /> 正在说话</span>
@@ -991,7 +998,7 @@ onBeforeUnmount(() => {
     </div>
 
     <p class="character-footnote">
-      形象、表情和声音是表现层；角色包只保存在本机。当前是自研 2.5D 分层格式，不是 Live2D `.moc3`。
+      形象、表情和声音是表现层；角色包只保存在本机。当前是自研 2.5D 分层格式。
     </p>
 
     <Modal :open="showClear" title="清空聊天记录" width="420px" @close="showClear = false">

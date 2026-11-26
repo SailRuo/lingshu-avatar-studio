@@ -410,6 +410,34 @@ async function startGenerate() {
         // A failed mouth edit must not lose the character that already works.
         console.warn('[create] mouth reference failed, keeping the painted cavity', err)
       }
+      try {
+        progress.value = { label: '生成说话嘴型', progress: 0.99 }
+        const mouths = await generateMouthStates({
+          record: created.record,
+          provider: imageProvider.value!,
+          apiKey: imageKey,
+          model: providers.roleModel('image') || undefined,
+          signal: current.signal,
+          onProgress: (event) => {
+            progress.value = {
+              ...event,
+              progress: event.progress === undefined ? 0.99 : 0.96 + event.progress * 0.04,
+            }
+          },
+        })
+        if (current.signal.aborted) return
+        created = { ...created, record: mouths.record, analysis: null }
+        if (mouths.failed.length) {
+          ui.notify(
+            `有 ${mouths.failed.length} 张嘴没画成，进角色页可以重画。`,
+            'error',
+            7000,
+          )
+        }
+      } catch (err) {
+        console.warn('[create] speaking mouths failed', err)
+        ui.notify('说话嘴型没画成，角色先留着，进角色页可以再生成。', 'error', 7000)
+      }
     }
 
     result.value = created
@@ -661,7 +689,10 @@ function pumpMouth() {
     stageRef.value?.setMouthOpen(0)
     return
   }
-  stageRef.value?.setMouthShape(speech.mouthShape())
+  const plate = speech.mouthState()
+  const plates = result.value?.record.manifest.mouthStates
+  if (plate && plates && Object.keys(plates.states).length >= 2) stageRef.value?.setMouthState(plate)
+  else stageRef.value?.setMouthShape(speech.mouthShape())
   mouthFrame = requestAnimationFrame(pumpMouth)
 }
 
@@ -734,7 +765,7 @@ async function buildMouthStatesInCreate() {
     return
   }
   mouthGenerating.value = true
-  mouthGenStatus.value = '正在生成嘴型（约 5 次图像编辑）…'
+  mouthGenStatus.value = '正在生成 4 张说话嘴型…'
   try {
     const out = await generateMouthStates({
       record: result.value.record,
@@ -1287,7 +1318,7 @@ onBeforeUnmount(() => {
               <div class="voice-head">
                 <div>
                   <p class="voice-title"><Sparkles :size="15" /> 嘴型贴图</p>
-                  <p class="voice-desc">用生图模型生成 6 张嘴型，运行时按音量切换，替代口型形变。</p>
+                  <p class="voice-desc">按这张脸生成张开、扁圆、露齿、撮唇。闭嘴用原来的嘴唇。试听时只看声音。</p>
                 </div>
                 <span class="av-pill" :class="{ 'is-ok': mouthGenDone }">
                   {{ mouthGenDone ? '已生成' : '未生成' }}
@@ -1301,7 +1332,7 @@ onBeforeUnmount(() => {
                   @click="buildMouthStatesInCreate"
                 >
                   <template #icon><Sparkles :size="14" /></template>
-                  {{ mouthGenerating ? '正在生成' : '生成嘴型（约 5 次编辑）' }}
+                  {{ mouthGenerating ? '正在生成' : '生成说话嘴型' }}
                 </BaseButton>
                 <span class="av-muted">
                   {{ mouthGenStatus || '跳过也可以，保存后可在角色页生成或单张重画。' }}
@@ -1353,7 +1384,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <p class="preview-note">
-          输出为自研 2.5D 角色包，不是 Live2D `.moc3`。导出的 PSD 可在 Cubism Editor 里继续手工绑定。
+          输出为自研 2.5D 角色包，可在本机试听与导出 ZIP。
         </p>
       </aside>
     </div>

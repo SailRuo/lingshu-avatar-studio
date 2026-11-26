@@ -24,6 +24,8 @@ export interface GenerateImageOptions {
 export interface EditImageOptions extends GenerateImageOptions {
   image: Blob
   mask?: Blob
+  /** SenseNova rewrites the prompt when this is on, and the rewrite drops the jaw. */
+  promptExtend?: boolean
 }
 
 export interface GeneratedImage {
@@ -260,7 +262,7 @@ async function editViaReference(options: EditImageOptions): Promise<ImageApiResp
         size: options.size,
         response_format: 'b64_json',
         watermark: false,
-        prompt_extend: true,
+        prompt_extend: options.promptExtend !== false,
         images: [{ image_url: dataUrl }],
       },
       true,

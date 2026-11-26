@@ -24,7 +24,8 @@ import { createClosedEyeTexture, createMouthVariantTextures } from './faceVarian
 import { LayerVisibility } from './layerVisibility'
 import { deformMouthPositions, mouthMaxOpening, mouthOpeningWindow, type MouthControl, type MouthWeights } from './mouthDeform'
 
-const HEAD_TURN_VERTEX = `
+/** Shared vertex stage for sprite filters (eye gaze). */
+const FILTER_VERTEX = `
 in vec2 aPosition;
 out vec2 vTextureCoord;
 
@@ -49,47 +50,6 @@ void main(void) {
 }
 `
 
-const HEAD_TURN_FRAGMENT = `
-in vec2 vTextureCoord;
-out vec4 finalColor;
-
-uniform sampler2D uTexture;
-uniform float uTurn;
-uniform float uCenterX;
-uniform float uHalfWidth;
-uniform float uNeckY;
-
-void main(void) {
-  vec2 uv = vTextureCoord;
-  float turn = clamp(uTurn, -1.0, 1.0);
-  float halfWidth = max(uHalfWidth, 0.0001);
-  // Not clamped: the band weight below needs the real distance from the
-  // centre. A clamped coordinate would map every texel outside the head to
-  // the edge column and smear it across the frame, which reads as a head
-  // that grows much wider as the pointer moves away from the centre.
-  float nx = (uv.x - uCenterX) / halfWidth;
-  float band = 1.0 - smoothstep(0.9, 1.05, abs(nx));
-  float x = clamp(nx, -1.0, 1.0);
-  // A head turning away gets narrower, never wider. Compress the whole head
-  // slightly and slide the face towards the pointer; stretching one side
-  // reads as the head being pulled sideways.
-  float squash = 1.0 - 0.1 * abs(turn);
-  float warped = x * squash;
-  // The face has to travel towards the target, so the sample offset points
-  // the other way: a positive offset would show the left part of the face at
-  // the centre and drag the head away from the pointer.
-  // Only a few pixels of feature parallax: a large slide reads as the whole
-  // face being dragged sideways instead of the head turning.
-  warped -= turn * 0.05 * (1.0 - x * x);
-  // Fade the warp out at the chin cut; the neck below it belongs to the body
-  // and stays perfectly still so the two can never separate.
-  float neckWeight = 1.0 - smoothstep(uNeckY - 0.06, uNeckY, uv.y);
-  float xp = mix(nx, warped, band * neckWeight);
-  uv.x = uCenterX + xp * halfWidth;
-  finalColor = texture(uTexture, uv);
-}
-`
-
 const EYE_GAZE_FRAGMENT = `
 in vec2 vTextureCoord;
 out vec4 finalColor;
@@ -106,6 +66,55 @@ void main(void) {
   float inside = 1.0 - smoothstep(0.55, 1.0, length(d));
   vec2 shifted = uv - vec2(uGazeX, uGazeY) * inside;
   finalColor = texture(uTexture, shifted);
+}
+`
+
+/**
+ * iOS-wallpaper-style depth parallax: uv' = uv − tilt × depth(uv) × strength.
+ * Synthetic depth peaks on the mid-face (nose plane), falls to zero at the
+ * neck so the collar stays planted. No rigid rotate, no x-slide, no
+ * perspective-divide squeeze (that was tearing the chin).
+ */
+const HEAD_PARALLAX_FRAGMENT = `
+in vec2 vTextureCoord;
+out vec4 finalColor;
+
+uniform sampler2D uTexture;
+uniform float uTurn;
+uniform float uPitch;
+uniform float uYaw;
+uniform float uCenterX;
+uniform float uFaceY;
+uniform float uNeckY;
+
+void main(void) {
+  vec2 uv = vTextureCoord;
+  float turn = clamp(uTurn, -1.0, 1.0);
+  float pitch = clamp(uPitch, -1.0, 1.0);
+
+  // The head drawing stays put. Dragging these texels sideways or down
+  // smeared the face and opened a gap at the neck.
+  vec2 posed = uv;
+
+  // No zoom. Scaling the head moves the chin off the body and rips the neck.
+  // Depth is exactly zero from the upper lip downward, so chin and neck
+  // sample the original texel and stay locked to the collar.
+  float aboveMouth = 1.0 - smoothstep(uFaceY + 0.01, uFaceY + 0.09, posed.y);
+  float belowHair = smoothstep(uFaceY - 0.20, uFaceY - 0.05, posed.y);
+  float dx = (posed.x - uCenterX) / 0.24;
+  float dy = (posed.y - uFaceY) / 0.12;
+  float face = exp(-0.5 * (dx * dx + dy * dy));
+  float depth = aboveMouth * belowHair * face;
+  // Hard pin: anything near the neck cut is untouched.
+  depth *= 1.0 - smoothstep(uNeckY - 0.22, uNeckY - 0.12, posed.y);
+
+  vec2 sampleUv = posed - vec2(turn, pitch) * depth * vec2(0.018, 0.008);
+
+  if (sampleUv.x < 0.0 || sampleUv.x > 1.0 || sampleUv.y < 0.0 || sampleUv.y > 1.0) {
+    finalColor = vec4(0.0);
+  } else {
+    finalColor = texture(uTexture, sampleUv);
+  }
 }
 `
 
@@ -165,12 +174,17 @@ interface MouthOverlays {
   smile: Sprite
   round: Sprite
   teeth: Sprite
+  /** Baked closed-mouth sprite faded out while a speaking plate is visible. */
+  resting?: Sprite
+  baseX: number
+  baseY: number
 }
 
 /** Crossfades between complete mouth+chin pictures. */
 interface MouthPatchLayer {
   setState(id: MouthStateId): void
   setOpen(value: number): void
+  setParallax(dx: number, dy: number): void
   update(dt: number): void
   current(): MouthStateId
 }
@@ -201,50 +215,113 @@ function createMouthPatchLayer(options: {
     sprites.set(id, sprite)
   }
   const fallback = (id: MouthStateId): MouthStateId => {
-    if (sprites.has(id)) return id
-    if (sprites.has(options.set.rest)) return options.set.rest
+    const order: MouthStateId[] =
+      id === 'teeth' || id === 'wide'
+        ? [id, 'teeth', 'wide', 'open', 'half', options.set.rest]
+        : id === 'round' || id === 'purse'
+          ? [id, 'round', 'open', 'half', options.set.rest]
+          : id === 'half'
+            ? ['half', 'open', options.set.rest]
+            : [id, 'open', 'half', options.set.rest]
+    for (const candidate of order) {
+      if (sprites.has(candidate)) return candidate
+    }
     const firstKey = sprites.keys().next().value
     return (firstKey ?? options.set.rest) as MouthStateId
   }
-  let current = fallback(options.set.rest)
+  // Closed lips already live on the head texture. Plates ease in and back
+  // out so a syllable doesn't pop on or slam shut.
+  const restId = options.set.rest
+  let current: MouthStateId | null = null
   let incoming: MouthStateId | null = null
   let fade = 0
-  const initial = sprites.get(current)
-  if (initial) initial.alpha = 1
+  let fromAlpha = 1
+  let closing = false
   const crossfadeMs = Math.max(40, options.set.crossfadeMs || 110)
 
-  const setState = (id: MouthStateId) => {
-    const next = fallback(id)
-    if (next === current || next === incoming) return
-    if (incoming) {
-      // Finish the previous transition instantly, then start the new one.
-      const previous = sprites.get(current)
-      const half = sprites.get(incoming)
-      if (previous) previous.alpha = 0
-      if (half) half.alpha = 0
-      current = incoming
-      incoming = null
+  const hideAll = () => {
+    for (const sprite of sprites.values()) {
+      sprite.alpha = 0
+      sprite.zIndex = options.z
     }
+  }
+
+  const setState = (id: MouthStateId) => {
+    const resolved = fallback(id)
+    const next: MouthStateId | null = resolved === restId ? null : resolved
+    if (next !== null && next === incoming && !closing) return
+    if (next !== null && next === current && incoming === null && !closing) return
+    if (next === null && current === null && incoming === null && !closing) return
+    // Finish a half-done swap so the fade always runs between two plates.
+    if (incoming) {
+      const previous = current ? sprites.get(current) : null
+      const half = sprites.get(incoming)
+      if (previous && previous !== half) {
+        previous.alpha = 0
+        previous.zIndex = options.z
+      }
+      if (half) current = incoming
+      incoming = null
+      closing = false
+    }
+    if (next === null) {
+      const from = current ? sprites.get(current) : null
+      if (!from || from.alpha <= 0.01) {
+        hideAll()
+        current = null
+        closing = false
+        fade = 0
+        return
+      }
+      fromAlpha = from.alpha
+      closing = true
+      fade = 0
+      return
+    }
+    closing = false
+    const from = current ? sprites.get(current) : null
+    fromAlpha = from ? from.alpha : 0
     incoming = next
     fade = 0
-    const from = sprites.get(current)
     const to = sprites.get(next)
     if (from) from.zIndex = options.z
-    if (to) to.zIndex = options.z + 0.1
+    if (to && to !== from) {
+      to.zIndex = options.z + 0.1
+      to.alpha = 0
+    }
   }
 
   const update = (dt: number) => {
+    const step = (dt * 1000) / crossfadeMs
+    if (closing) {
+      const from = current ? sprites.get(current) : null
+      if (!from) {
+        closing = false
+        return
+      }
+      fade = Math.min(1, fade + step)
+      from.alpha = fromAlpha * (1 - fade)
+      if (fade >= 1) {
+        from.alpha = 0
+        from.zIndex = options.z
+        current = null
+        closing = false
+        fade = 0
+      }
+      return
+    }
     if (!incoming) return
-    fade = Math.min(1, fade + (dt * 1000) / crossfadeMs)
-    const from = sprites.get(current)
+    fade = Math.min(1, fade + step)
+    const from = current ? sprites.get(current) : null
     const to = sprites.get(incoming)
-    if (from) from.alpha = 1 - fade
+    if (from && from !== to) from.alpha = fromAlpha * (1 - fade)
     if (to) to.alpha = fade
     if (fade >= 1) {
-      if (from) {
+      if (from && from !== to) {
         from.alpha = 0
         from.zIndex = options.z
       }
+      if (to) to.alpha = 1
       current = incoming
       incoming = null
       fade = 0
@@ -254,10 +331,14 @@ function createMouthPatchLayer(options: {
   return {
     setState,
     setOpen(value) {
-      setState(value < 0.08 ? 'rest' : value < 0.38 ? 'half' : 'open')
+      // Speech levels stay on the small part. Only a near-max opening is a gasp.
+      setState(value < 0.12 ? restId : value < 0.78 ? 'half' : 'open')
+    },
+    setParallax(_dx: number, _dy: number) {
+      // Plates live inside the head filter; UV parallax moves them with the face.
     },
     update,
-    current: () => current,
+    current: () => current ?? restId,
   }
 }
 
@@ -353,6 +434,8 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
   const root = new Container()
   const bodyGroup = new Container()
   const headGroup = new Container()
+  /** Filtered visual plate (head/eyes/hair). Mouth patches stay outside the filter. */
+  const headVisual = new Container()
   app.stage.addChild(root)
 
   const bodyNode = rig.nodes.find((node) => node.id === 'body')
@@ -369,6 +452,8 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
   headGroup.position.set(headPivot.x, headPivot.y)
   headGroup.zIndex = 1000
   headGroup.sortableChildren = true
+  headVisual.sortableChildren = true
+  headGroup.addChild(headVisual)
   if (headUnderBody) {
     bodyGroup.addChild(headGroup)
   } else {
@@ -392,7 +477,6 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
   // needs one: lifting the mesh corners alone leaves the baked straight lip
   // line visible through the aperture. A single smile overlay crossfades over
   // the mesh while the mouth is closed.
-  let mouthSmileOverlay: Sprite | null = null
   const mouthMeshes: MouthMeshNode[] = []
   let mouthCavityNode: LayerNode | null = null
   const gazeFilters: Filter[] = []
@@ -421,6 +505,9 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
     }
   }
   const useMouthStates = Boolean(mouthStateSet && mouthStateTextures.size >= 3)
+  // Prefer painted / baked mouth textures over continuous mesh deformation.
+  // Mesh-warping a closed mouth tears a black hole into the lips.
+  const preferTextureMouth = true
 
   // The continuous mouth rig needs the deformation field that was stored in
   // the character pack. Without it — an older pack, a broken import — the
@@ -452,6 +539,9 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
   for (const def of Object.values(manifest.layers)) {
     if (!def) continue
     if (useMouthStates && (def.id === 'mouth' || def.id === 'mouthCavity')) continue
+    // Texture mouths replace the cavity+lip mesh pair; keep the resting mouth
+    // sprite and paint openings on top instead of stretching the closed lips.
+    if (preferTextureMouth && def.id === 'mouthCavity') continue
     const blob = layers[def.id]
     if (!blob) {
       emit('degraded', { layer: def.id, reason: 'missing-blob' })
@@ -488,7 +578,13 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
     // Only the lips deform. The cavity is a fixed picture that the parting
     // lips reveal: stretching it with the same field smears its contents into
     // streaks, which is exactly what an open mouth must not look like.
-    if (isMouth && mouthField && mouthWeights && mouthFieldMatches(def)) {
+    if (
+      isMouth &&
+      !preferTextureMouth &&
+      mouthField &&
+      mouthWeights &&
+      mouthFieldMatches(def)
+    ) {
       try {
         const geometry = new PlaneGeometry({
           width: def.size.w,
@@ -534,7 +630,7 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
         })
         if (parentToHead) {
           headLayers.push(node)
-          headGroup.addChild(mesh)
+          headVisual.addChild(mesh)
         } else {
           bodyLayers.push(node)
           bodyGroup.addChild(mesh)
@@ -576,7 +672,7 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
         visibility.register(def.id, mesh)
         if (parentToHead) {
           headLayers.push(node)
-          headGroup.addChild(mesh)
+          headVisual.addChild(mesh)
         } else {
           bodyLayers.push(node)
           bodyGroup.addChild(mesh)
@@ -608,7 +704,7 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
     if (isEye) {
       try {
         const gazeFilter = new Filter({
-          glProgram: new GlProgram({ vertex: HEAD_TURN_VERTEX, fragment: EYE_GAZE_FRAGMENT }),
+          glProgram: new GlProgram({ vertex: FILTER_VERTEX, fragment: EYE_GAZE_FRAGMENT }),
           resources: {
             gazeUniforms: {
               uGazeX: { value: 0, type: 'f32' },
@@ -639,23 +735,23 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
     visibility.register(def.id, sprite)
     if (parentToHead) {
       headLayers.push(node)
-      headGroup.addChild(sprite)
+      headVisual.addChild(sprite)
     } else {
       bodyLayers.push(node)
       bodyGroup.addChild(sprite)
     }
   }
 
-  // The pre-rendered mouth lives above the head layer and below the front
-  // hair. It is a child of the head group, so head turns and nods carry it.
+  // Speaking plates ride inside headVisual so the same depth filter warps them
+  // with the face. Rest stays hidden — closed lips are already on the head.
   let mouthPatch: MouthPatchLayer | null = null
   if (useMouthStates && mouthStateSet) {
     mouthPatch = createMouthPatchLayer({
       set: mouthStateSet,
       textures: mouthStateTextures,
-      parent: headGroup,
+      parent: headVisual,
       register: (sprite) => visibility.register('mouth', sprite),
-      z: (manifest.layers.mouth?.z ?? 29) + 0.5,
+      z: (manifest.layers.mouth?.z ?? 29) + 2,
     })
   }
 
@@ -663,6 +759,65 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
   // neck and shoulders. Cut it at the estimated neckline; otherwise that copy
   // travels with the head and leaves a ghost over the static body.
   const headLayerNode = layerNodes.find((node) => node.def.id === 'head')
+  let closedHead: Sprite | null = null
+  const closedBlob = layers.headClosed
+  if (closedBlob && headLayerNode?.sprite) {
+    try {
+      const url = URL.createObjectURL(closedBlob)
+      urls.push(url)
+      const image = await loadHtmlImage(url)
+      const texture = Texture.from(image)
+      textures.push(texture)
+      const cover = new Sprite(texture)
+      const headSprite = headLayerNode.sprite
+      cover.anchor.copyFrom(headSprite.anchor)
+      cover.position.copyFrom(headSprite.position)
+      // Same displayed size as the open head. A cover at the texture's own
+      // size sits a fraction off, and the whole head appears to jump.
+      cover.width = headSprite.width
+      cover.height = headSprite.height
+      cover.zIndex = headSprite.zIndex + 0.05
+      cover.alpha = 0
+      headVisual.addChild(cover)
+      closedHead = cover
+    } catch (err) {
+      console.warn('[avatar] closed head failed', err)
+    }
+  }
+  // Expression covers are the same head with only the eyes, brows, and mouth
+  // replaced. They sit above the baked head and under the hair and the mouth
+  // plates. The closed-eye head stays above them so a blink can still cover
+  // the expression.
+  const expressionHeads = new Map<string, Sprite>()
+  let activeExpression: string | null = null
+  if (headLayerNode?.sprite) {
+    const expressionSources: Array<[string, Blob | undefined]> = [
+      ['smile', layers.headSmile],
+      ['angry', layers.headAngry],
+      ['sad', layers.headSad],
+      ['surprised', layers.headSurprised],
+    ]
+    for (const [id, blob] of expressionSources) {
+      if (!blob) continue
+      try {
+        const url = URL.createObjectURL(blob)
+        urls.push(url)
+        const image = await loadHtmlImage(url)
+        const texture = Texture.from(image)
+        textures.push(texture)
+        const cover = new Sprite(texture)
+        cover.anchor.copyFrom(headLayerNode.sprite.anchor)
+        cover.position.copyFrom(headLayerNode.sprite.position)
+        cover.zIndex = 30
+        cover.alpha = 0
+        headVisual.addChild(cover)
+        expressionHeads.set(id, cover)
+      } catch (err) {
+        console.warn('[avatar] expression head failed', id, err)
+      }
+    }
+  }
+  if (closedHead) closedHead.zIndex = 30.2
   const eyeYs = [manifest.layers.eyeL?.pivot.y, manifest.layers.eyeR?.pivot.y].filter(
     (y): y is number => typeof y === 'number',
   )
@@ -732,13 +887,18 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
         mask.position.set(headDef.offset.x, top)
         mask.width = headDef.size.w
         mask.height = headDef.size.h
-        headGroup.addChild(mask)
-        // The mask encodes the fade in its alpha channel: the gradient is
-        // white with a falling alpha, and the hair slices are drawn back in
-        // to stay fully opaque below the chin. Pixi reads the red channel by
-        // default, which would take the hair's own dark colour as the mask
-        // value and dim the hair baked into the head layer.
+        headVisual.addChild(mask)
         headLayerNode.sprite.setMask({ mask, channel: 'alpha' })
+        const maskCover = (sprite: Sprite) => {
+          const coverMask = new Sprite(headMaskTexture)
+          coverMask.position.copyFrom(mask.position)
+          coverMask.width = mask.width
+          coverMask.height = mask.height
+          headVisual.addChild(coverMask)
+          sprite.setMask({ mask: coverMask, channel: 'alpha' })
+        }
+        if (closedHead) maskCover(closedHead)
+        for (const cover of expressionHeads.values()) maskCover(cover)
       }
     }
     // The body bbox is expanded upward into the jaw. Keep only the part below
@@ -781,7 +941,7 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
         overlay.position.set(baseNode.baseX, baseNode.baseY)
         overlay.zIndex = eyeDef.z + 0.2
         overlay.alpha = 0
-        headGroup.addChild(overlay)
+        headVisual.addChild(overlay)
         textures.push(variant.texture)
         eyeOverlays.push({ sprite: overlay, base: baseNode.sprite })
         visibility.registerOverlay(eyeId, overlay)
@@ -794,10 +954,9 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
   const mouthDef = manifest.layers.mouth
   const mouthImage = images.get('mouth')
   const mouthBaseNode = layerNodes.find((node) => node.def.id === 'mouth')
-  // The fallback sprite path uses the full set of pre-drawn mouth textures.
-  // The continuous rig only needs the smile: the other shapes are the mesh's
-  // job, and drawing them as well would put two mouths on the same face.
-  if (mouthDef && mouthImage && mouthBaseNode) {
+  // Texture speaking: cross-fade painted mouth plates over the resting lips.
+  // Do this whenever we are not already driving a baked mouthStates pack.
+  if (!useMouthStates && mouthDef && mouthImage && mouthBaseNode) {
     try {
       const variants = createMouthVariantTextures(mouthImage, mouthDef)
       if (variants) {
@@ -820,21 +979,20 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
           textures.push(texture)
           return sprite
         }
-        if (baseSprite) {
-          const overlays = {
-            half: makeOverlay(variants.half.texture, 0.15),
-            open: makeOverlay(variants.open.texture, 0.25),
-            round: makeOverlay(variants.round.texture, 0.3),
-            teeth: makeOverlay(variants.teeth.texture, 0.32),
-            smile: makeOverlay(variants.smile.texture, 0.35),
-          }
-          mouthOverlays = overlays
-          for (const overlay of Object.values(overlays)) {
-            visibility.registerOverlay('mouth', overlay)
-          }
-        } else {
-          mouthSmileOverlay = makeOverlay(variants.smile.texture, 0.35)
-          visibility.registerOverlay('mouth', mouthSmileOverlay)
+        // Painted fallback plates also stay outside the depth filter.
+        const overlays: MouthOverlays = {
+          half: makeOverlay(variants.half.texture, 0.15),
+          open: makeOverlay(variants.open.texture, 0.25),
+          round: makeOverlay(variants.round.texture, 0.3),
+          teeth: makeOverlay(variants.teeth.texture, 0.32),
+          smile: makeOverlay(variants.smile.texture, 0.35),
+          resting: baseSprite ?? undefined,
+          baseX,
+          baseY,
+        }
+        mouthOverlays = overlays
+        for (const key of ['half', 'open', 'round', 'teeth', 'smile'] as const) {
+          visibility.registerOverlay('mouth', overlays[key])
         }
       }
     } catch (err) {
@@ -850,8 +1008,9 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
       [node.sprite, node.mesh].filter((target): target is Sprite | Mesh => Boolean(target)),
     ),
     ...eyeOverlays.map((entry) => entry.sprite),
-    ...(mouthOverlays ? Object.values(mouthOverlays) : []),
-    ...(mouthSmileOverlay ? [mouthSmileOverlay] : []),
+    ...(mouthOverlays
+      ? [mouthOverlays.half, mouthOverlays.open, mouthOverlays.round, mouthOverlays.teeth, mouthOverlays.smile]
+      : []),
   ])
   if (unregistered.length) {
     console.warn(
@@ -859,38 +1018,40 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
     )
   }
 
-  let headTurnFilter: Filter | null = null
-  const headLayerDef = manifest.layers.head
-  if (headUnderBody && headLayerDef) {
-    const bounds = headGroup.getLocalBounds()
-    const centerX = (headPivot.x - bounds.x) / Math.max(1, bounds.width)
-    const halfWidth = headLayerDef.size.w / Math.max(1, bounds.width) / 2
-    // Anchor the warp at the chin cut. The neck below it belongs to the body
-    // and must stay perfectly still, otherwise the two neck copies slide
-    // against each other and the neckline tears.
-    const chinCutY =
-      faceHeight != null && headPivotY != null
-        ? headPivotY - 0.1 * faceHeight
-        : bounds.y + bounds.height
-    const neckY = clamp((chinCutY - bounds.y) / Math.max(1, bounds.height), 0, 1)
-    headTurnFilter = new Filter({
-      glProgram: new GlProgram({ vertex: HEAD_TURN_VERTEX, fragment: HEAD_TURN_FRAGMENT }),
-      resources: {
-        headTurnUniforms: {
-          uTurn: { value: 0, type: 'f32' },
-          uCenterX: { value: centerX, type: 'f32' },
-          uHalfWidth: { value: halfWidth, type: 'f32' },
-          uNeckY: { value: neckY, type: 'f32' },
-        },
-      },
-    })
-    headGroup.filters = [headTurnFilter]
-  }
-
   bodyLayers.sort((a, b) => a.def.z - b.def.z)
   headLayers.sort((a, b) => a.def.z - b.def.z)
   headGroup.visible = headLayers.length > 0
   bodyGroup.visible = bodyLayers.length > 0 || headUnderBody
+
+  let headParallaxFilter: Filter | null = null
+  const headLayerDef = manifest.layers.head
+  if (headUnderBody && headLayerDef) {
+    const bounds = headVisual.getLocalBounds()
+    const centerX = (headPivot.x - bounds.x) / Math.max(1, bounds.width)
+    const faceY =
+      faceHeight != null && headPivotY != null
+        ? clamp((headPivotY - 0.55 * faceHeight - bounds.y) / Math.max(1, bounds.height), 0.2, 0.7)
+        : 0.42
+    const chinCutY =
+      faceHeight != null && headPivotY != null
+        ? headPivotY - 0.1 * faceHeight
+        : bounds.y + bounds.height * 0.85
+    const neckY = clamp((chinCutY - bounds.y) / Math.max(1, bounds.height), 0.55, 0.95)
+    headParallaxFilter = new Filter({
+      glProgram: new GlProgram({ vertex: FILTER_VERTEX, fragment: HEAD_PARALLAX_FRAGMENT }),
+      resources: {
+        headParallaxUniforms: {
+          uTurn: { value: 0, type: 'f32' },
+          uPitch: { value: 0, type: 'f32' },
+          uYaw: { value: 0, type: 'f32' },
+          uCenterX: { value: centerX, type: 'f32' },
+          uFaceY: { value: faceY, type: 'f32' },
+          uNeckY: { value: neckY, type: 'f32' },
+        },
+      },
+    })
+    headVisual.filters = [headParallaxFilter]
+  }
 
   const baseHeadX = headGroup.position.x
   const baseHeadY = headGroup.position.y
@@ -907,7 +1068,7 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
   let nextBlinkAt = 1.8 + Math.random() * 3
   let blinkStart = -1
   let doubleBlinkAt = -1
-  const blinkDuration = 0.26
+  const blinkDuration = 0.42
   const mouthStateMachine = new MouthStateMachine(90, 70)
   // The character holds still by default: only the hair keeps moving. The
   // full idle (head sway, breathing, blinking) is one click away.
@@ -1051,20 +1212,17 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
     let gestureY = 0
     let gestureZ = 0
     let gestureBodyRot = 0
+    let nodDip = 0
     if (gesture) {
       const progress = (idleTime - gesture.start) / gesture.duration
       if (progress >= 1) {
         gesture = null
       } else if (gesture.type === 'nod') {
-        gestureY = Math.sin(progress * Math.PI * 2) * 0.4
-        gestureBodyRot = Math.sin(progress * Math.PI * 2) * 0.008
+        // Down only, a few pixels. The whole head moves together, so the
+        // chin cannot separate from the neck.
+        nodDip = Math.max(0, Math.sin(progress * Math.PI * 2)) * 24
       } else if (gesture.type === 'shake') {
-        const phase = progress * Math.PI * 4
-        const decay = 1 - progress * 0.28
-        const osc = Math.sin(phase) * decay
-        gestureX = osc * 0.3
-        gestureZ = Math.sin(phase + 0.5) * 0.44 * decay
-        gestureBodyRot = -osc * 0.018
+        // A sideways drag of this drawing is not a shake. Leave the head still.
       } else {
         const env = Math.sin(progress * Math.PI)
         gestureZ = env * 0.55
@@ -1076,8 +1234,9 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
     // Following the pointer is a direct response, not ambient motion, so it
     // stays on even when the idle animation is off. Only the pointer angle
     // is used — the head leans towards the cursor.
-    const pointerAngleX = pointerActive ? pointerX * 0.8 : 0
-    const pointerAngleY = pointerActive ? pointerY * 0.5 : 0
+    // Keep pointer influence mild: large yaw without side art looks wrong.
+    const pointerAngleX = pointerActive ? pointerX * 0.35 : 0
+    const pointerAngleY = pointerActive ? pointerY * 0.22 : 0
     targets.ParamAngleX = clamp(
       (external.ParamAngleX ?? 0) + idleAngleX + pointerAngleX + gestureX,
       -1,
@@ -1098,9 +1257,8 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
     targets.ParamMouthOpenY = clamp(external.ParamMouthOpenY ?? 0, 0, 1)
     targets.ParamMouthForm = clamp(external.ParamMouthForm ?? 0, -1, 1)
 
-    // Blinking belongs to the idle motion. With it off the face holds still,
-    // so only the hair moves.
-    if (idleEnabled && idleTime > nextBlinkAt && blinkStart < 0) {
+    // Blinking is its own clock. It does not wait for the idle sway.
+    if (idleTime > nextBlinkAt && blinkStart < 0) {
       blinkStart = idleTime
       nextBlinkAt = idleTime + 2.5 + Math.random() * 4
     }
@@ -1143,21 +1301,26 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
     const smileWanted = smileTarget > 0 ? Math.max(smileTarget, expressionForm) : expressionForm
     smileAmount = smooth(smileAmount, smileWanted, 120, dt)
 
-    // The turn itself is a shader warp on the whole head group: eyes, mouth
-    // and hair all move together, so the baked face and the sprite overlays
-    // never split into two copies.
-    const headTurn = headUnderBody ? clamp(ax, -1, 1) : 0
     bodyGroup.rotation = bodyAx * 0.024 + gestureBodyRot
-    // The horizontal turn happens inside the head texture, so the group itself
-    // must not slide: moving it would pull the neck away from the shoulders.
+    // Wallpaper-style depth: the head pack stays planted on the neck. Yaw and
+    // pitch only drive the parallax filter + layered feature offsets — never a
+    // whole-head tilt or x-slide.
     headGroup.position.x = baseHeadX
-    headGroup.position.y = baseHeadY + ay * 9 - breath * 1.6
-    headGroup.rotation = az * 0.18 + ax * 0.02 + bodyAx * 0.01
-    if (headTurnFilter) {
-      headTurnFilter.resources.headTurnUniforms.uniforms.uTurn = headTurn
+    headGroup.position.y = baseHeadY + nodDip - breath * 1.4
+    headGroup.rotation = az * 0.1 + bodyAx * 0.008
+    headGroup.scale.set(1, 1)
+    if (headParallaxFilter) {
+      const uniforms = headParallaxFilter.resources.headParallaxUniforms.uniforms as {
+        uTurn: number
+        uPitch: number
+        uYaw: number
+      }
+      uniforms.uTurn = 0
+      uniforms.uPitch = 0
+      uniforms.uYaw = 0
     }
 
-    const headOffsetX = headGroup.position.x - baseHeadX
+    const headOffsetX = ax * 5
     const headOffsetY = headGroup.position.y - baseHeadY
     hairLagX = smooth(hairLagX, headOffsetX, 170, dt)
     hairLagY = smooth(hairLagY, headOffsetY, 190, dt)
@@ -1174,18 +1337,57 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
       if (node.isEye) {
         // A smile narrows the eye; the closed-eye overlay on top of this is
         // what turns it into a squint instead of a plain shrink.
+        // The head filter already moves the eyes with the face. An extra
+        // offset slides them out of the sockets.
         node.sprite.scale.y = (0.14 + 0.86 * (1 - blinkClose)) * eyeSquash
-      } else if (node.isMouth && !mouthOverlays) {
-        node.sprite.scale.y = 0.94 + mouth * 0.35
-        node.sprite.scale.x = 1 + mouth * 0.04 + mouthForm * 0.06 + lipWidth * 0.1
-        node.sprite.position.y = node.baseY + mouth * 1.2 + mouthForm * 1.2
+        node.sprite.position.x = node.baseX
+        node.sprite.position.y = node.baseY
+      } else if (node.isMouth) {
+        // Mouth sprites stay planted; depth parallax owns any face-plane shift.
+        node.sprite.position.x = node.baseX
+        node.sprite.position.y = node.baseY
+        if (!mouthOverlays && !mouthPatch) {
+          node.sprite.scale.y = 0.94 + mouth * 0.35
+          node.sprite.scale.x = 1 + mouth * 0.04 + mouthForm * 0.06 + lipWidth * 0.1
+          node.sprite.position.y = node.baseY + mouth * 1.2 + mouthForm * 1.2
+        }
+      }
+    }
+    for (const overlay of eyeOverlays) {
+      overlay.sprite.position.x = overlay.base.position.x
+      overlay.sprite.position.y = overlay.base.position.y
+    }
+    if (mouthOverlays) {
+      const mx = mouthOverlays.baseX
+      const my = mouthOverlays.baseY
+      if (mouthOverlays.resting) {
+        mouthOverlays.resting.position.set(mx, my)
+      }
+      for (const key of ['half', 'open', 'round', 'teeth', 'smile'] as const) {
+        mouthOverlays[key].position.set(mx, my)
       }
     }
 
     const eyeClose = clamp(blinkClose + smileSquint + expressionSquint, 0, 1)
+    // The closed head is a drawing of this face with the eyes shut. It fades
+    // in only at the end of the blink, and the iris sprites go with it so
+    // they cannot sit on top of the shut eyes.
+    for (const [id, cover] of expressionHeads) {
+      cover.alpha = id === activeExpression ? 1 : 0
+    }
+    const expressionOn = activeExpression != null && expressionHeads.has(activeExpression)
+    if (expressionOn && mouthPatch && mouthPatch.current() !== (mouthStateSet?.rest ?? 'rest')) {
+      mouthPatch.setState(mouthStateSet?.rest ?? 'rest')
+    }
+    // Shut eyes stay on screen through the middle of the blink, long enough
+    // to read. An expression cover already has its own eyes, so the neutral
+    // closed head stays hidden while that cover is up.
+    const closedShow =
+      closedHead && !expressionOn ? clamp((blinkClose - 0.35) / 0.25, 0, 1) : 0
+    if (closedHead) closedHead.alpha = closedShow
     for (const overlay of eyeOverlays) {
-      overlay.base.alpha = 1 - eyeClose
-      overlay.sprite.alpha = eyeClose
+      overlay.base.alpha = expressionOn ? 0 : 1 - Math.max(eyeClose, closedShow)
+      overlay.sprite.alpha = closedHead || expressionOn ? 0 : eyeClose
     }
 
     // The cavity only exists while the mouth is open. With it fully opaque the
@@ -1201,9 +1403,6 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
       smileAmount >= 0
         ? smileAmount * mouthOpenForSmile
         : smileAmount
-    if (mouthSmileOverlay) {
-      mouthSmileOverlay.alpha = clamp(Math.max(0, smileAmount) * (1 - mouthOpenForSmile), 0, 1)
-    }
     const deformShape: MouthShape = {
       viseme: shape?.viseme ?? 'rest',
       openness: mouth,
@@ -1229,18 +1428,11 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
       }
     }
 
-    if (mouthMeshes.length) {
-      // The continuous mouth: one weighted sum over the vertices of the mouth
-      // and of the cavity behind it. Both meshes share the weights, so the
-      // cavity always stays glued to the lips.
-      // The cavity is only visible while the mouth is open. With it fully
-      // opaque the dark interior leaks through the resting aperture and the
-      // closed mouth reads as a black seam; fading it in leaves the original
-      // closed lips untouched.
+    // Mesh mouth deform is opt-in only. Texture plates own speaking by default.
+    if (mouthMeshes.length && !preferTextureMouth && !mouthOverlays && !mouthPatch) {
       for (const entry of mouthMeshes) {
         const positions = entry.mesh.geometry.positions
         deformMouthPositions(entry.base, entry.weights, entry.control, deformShape, positions)
-        // Changing the positions is not enough: the buffer has to be told.
         entry.mesh.geometry.getBuffer('aPosition').update()
       }
     }
@@ -1261,12 +1453,21 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
       mouthOverlays.teeth.alpha = teethAlpha
       mouthOverlays.smile.alpha =
         Math.max(0, smileAmount) * (1 - Math.max(shapedOpen, roundAlpha, teethAlpha))
-      const widthScale = 1 + lipWidth * 0.1
-      mouthOverlays.half.scale.x = widthScale
-      mouthOverlays.open.scale.x = widthScale
-      mouthOverlays.round.scale.x = widthScale
-      mouthOverlays.teeth.scale.x = widthScale
-      mouthOverlays.smile.scale.x = widthScale
+      const spoken = Math.max(
+        mouthOverlays.half.alpha,
+        mouthOverlays.open.alpha,
+        mouthOverlays.round.alpha,
+        mouthOverlays.teeth.alpha,
+        mouthOverlays.smile.alpha,
+      )
+      if (mouthOverlays.resting) {
+        mouthOverlays.resting.alpha = 1 - clamp(spoken, 0, 1)
+      }
+      // Keep plates 1:1 with the resting mouth. Scaling them sideways reads as
+      // the same tearing we are trying to leave behind.
+      for (const key of ['half', 'open', 'round', 'teeth', 'smile'] as const) {
+        mouthOverlays[key].scale.set(1, 1)
+      }
     }
   }
 
@@ -1284,10 +1485,13 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
     setMouthShape(shape) {
       mouthShape = shape
       if (mouthPatch) {
-        mouthPatch.setState(mouthStateMachine.update(shape, performance.now()))
+        const next = mouthStateMachine.update(shape, performance.now())
+        // The round plate is a circle. Speech uses the small opening instead.
+        mouthPatch.setState(next)
       }
     },
     setMouthState(id) {
+      mouthShape = null
       mouthPatch?.setState(id)
     },
     setLayerVisible(layerId, visible) {
@@ -1318,17 +1522,19 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
         gazeTargetY = -0.45
       } else if (id === 'angry') {
         external.ParamMouthForm = -0.65
-        external.ParamAngleY = -0.05
-        external.ParamAngleZ = -0.05
-        expressionSquintTarget = 0.26
+        expressionSquintTarget = 0.42
       } else if (id === 'surprised') {
-        external.ParamMouthOpenY = 0.55
-        external.ParamAngleY = 0.12
+        external.ParamMouthOpenY = 0.35
         gazeTargetY = 0.2
       }
+      activeExpression = expressionHeads.has(id) ? id : null
       if (mouthPatch) {
-        if (id === 'smile') mouthPatch.setState('wide')
+        // The expression cover already contains the mouth. A plate on top of
+        // it would draw a second pair of lips.
+        if (activeExpression) mouthPatch.setState(mouthStateSet?.rest ?? 'rest')
+        else if (id === 'smile') mouthPatch.setState('wide')
         else if (id === 'surprised') mouthPatch.setState('open')
+        else if (id === 'angry') mouthPatch.setState('frown')
         else mouthPatch.setState(mouthStateSet?.rest ?? 'rest')
       }
     },
@@ -1337,7 +1543,7 @@ export async function createStageRuntime(options: StageOptions): Promise<StageHa
         gesture = {
           type: id,
           start: idleTime,
-          duration: id === 'shake' ? 1.35 : 1.05,
+          duration: id === 'shake' ? 1.6 : 1.05,
         }
         return
       }

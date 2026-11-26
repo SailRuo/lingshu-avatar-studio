@@ -1,4 +1,5 @@
 import { ensureAudioUnlocked, getAudioContext } from './player'
+import { MouthDrive, sampleTrack, speechTracks } from './speechDrive'
 import {
   analyzeMouthShapes,
   createRunningLoudness,
@@ -10,6 +11,7 @@ import {
   type MouthShape,
   type VisemeMode,
 } from './viseme'
+import type { MouthStateId } from '../../types/character'
 
 /** Output latency between the audio graph and the speaker, in milliseconds. */
 const OUTPUT_LEAD_MS = 80
@@ -36,6 +38,12 @@ export class PcmStreamPlayer {
   private smoother = new MouthShapeSmoother({ hopMs: DEFAULT_HOP_MS })
   private loudness = createRunningLoudness()
   private visemeMode: VisemeMode = 'envelope'
+  private speechText = ''
+  private recorded = new Float32Array(0)
+  private driveOpen: Float32Array | null = null
+  private driveVowel: Float32Array | null = null
+  private drive = new MouthDrive()
+  private driveAt = 0
   private analysisBuffer = new Float32Array(0)
   private frameIndex = 0
   private endTimer: ReturnType<typeof setTimeout> | null = null
@@ -46,7 +54,7 @@ export class PcmStreamPlayer {
     return this.started && !this.stopped
   }
 
-  async prepare(options: { visemeMode?: VisemeMode } = {}): Promise<void> {
+  async prepare(options: { visemeMode?: VisemeMode; text?: string } = {}): Promise<void> {
     const ctx = await ensureAudioUnlocked()
     this.ctx = ctx
     if (!this.gain) {
@@ -67,6 +75,12 @@ export class PcmStreamPlayer {
     this.smoother.reset()
     this.loudness = createRunningLoudness()
     this.visemeMode = options.visemeMode ?? 'envelope'
+    this.speechText = options.text?.trim() ?? ''
+    this.recorded = new Float32Array(0)
+    this.driveOpen = null
+    this.driveVowel = null
+    this.drive.reset()
+    this.driveAt = 0
   }
 
   /** Queue one PCM chunk (s16le mono) for playback and analysis. */
@@ -101,6 +115,13 @@ export class PcmStreamPlayer {
     this.nextTime += buffer.duration
 
     this.analyze(samples)
+    const merged = new Float32Array(this.recorded.length + samples.length)
+    merged.set(this.recorded, 0)
+    merged.set(samples, this.recorded.length)
+    this.recorded = merged
+    const tracks = speechTracks(this.recorded, this.sampleRate)
+    this.driveOpen = tracks.open
+    this.driveVowel = tracks.vowel
     this.armEndTimer()
   }
 
@@ -122,6 +143,22 @@ export class PcmStreamPlayer {
     }
     const consumed = frames.length * hop
     this.analysisBuffer = this.analysisBuffer.slice(consumed)
+  }
+
+  /** The plate for the sound being heard. Null when nothing is playing. */
+  mouthState(): MouthStateId | null {
+    if (!this.started || this.stopped || !this.driveOpen || !this.driveVowel) return null
+    const ctx = this.ctx ?? getAudioContext()
+    const elapsed = (ctx.currentTime - this.startTime) - OUTPUT_LEAD_MS / 1000
+    if (elapsed < 0) return 'rest'
+    const dt = Math.min(0.05, Math.max(0, elapsed - this.driveAt))
+    this.driveAt = elapsed
+    return this.drive.step(
+      sampleTrack(this.driveOpen, elapsed),
+      sampleTrack(this.driveVowel, elapsed),
+      dt,
+      () => true,
+    )
   }
 
   /** The mouth shape that belongs to the audio currently being heard. */
@@ -198,6 +235,11 @@ export class PcmStreamPlayer {
     this.smoother.reset()
     this.shapes = []
     this.analysisBuffer = new Float32Array(0)
+    this.recorded = new Float32Array(0)
+    this.driveOpen = null
+    this.driveVowel = null
+    this.drive.reset()
+    this.speechText = ''
     this.frameIndex = 0
     this.started = false
   }

@@ -25,3 +25,7 @@ src-tauri/icons/Square*Logo.png
 src-tauri/icons/StoreLogo.png
 src-tauri/icons/64x64.png
 src-tauri/icons/128x128@2x.png
+
+# Python bytecode and large local experiments
+__pycache__/
+experiments/vrm-demo/

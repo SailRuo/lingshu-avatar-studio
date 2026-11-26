@@ -279,22 +279,41 @@ interface MouthVariant {
   texture: Texture
 }
 
+/** Cover the baked closed lips before painting a new aperture. */
+function clearClosedLips(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  skin: { r: number; g: number; b: number },
+): void {
+  ctx.save()
+  ctx.filter = 'blur(2.2px)'
+  ctx.fillStyle = `rgb(${Math.round(skin.r)}, ${Math.round(skin.g)}, ${Math.round(skin.b)})`
+  ctx.beginPath()
+  ctx.ellipse(width / 2, height * 0.48, width * 0.46, height * 0.22, 0, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.restore()
+}
+
 function drawOpening(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
   openness: number,
+  skin: { r: number; g: number; b: number },
 ): void {
+  clearClosedLips(ctx, width, height, skin)
+
   const cx = width / 2
-  const cy = height * 0.47
-  const rx = width * 0.27
-  const ry = height * openness
+  const cy = height * 0.5
+  const rx = width * 0.28
+  const ry = Math.max(height * 0.08, height * openness)
   const top = cy - ry
   const bottom = cy + ry
 
   ctx.save()
   ctx.beginPath()
-  ctx.ellipse(cx, cy + ry * 0.25, rx, ry, 0, 0, Math.PI * 2)
+  ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2)
   const gradient = ctx.createLinearGradient(0, top, 0, bottom + ry * 0.5)
   gradient.addColorStop(0, '#241011')
   gradient.addColorStop(0.48, '#3a171a')
@@ -304,31 +323,30 @@ function drawOpening(
   ctx.fill()
 
   ctx.clip()
-  const teethHeight = Math.max(1.4, ry * 0.4)
+  const teethHeight = Math.max(1.4, ry * 0.38)
   ctx.fillStyle = 'rgba(248, 238, 224, 0.94)'
   ctx.beginPath()
-  ctx.ellipse(cx, top + ry * 0.34, rx * 0.8, teethHeight, 0, 0, Math.PI * 2)
+  ctx.ellipse(cx, top + ry * 0.38, rx * 0.78, teethHeight, 0, 0, Math.PI * 2)
   ctx.fill()
   ctx.fillStyle = 'rgba(181, 74, 82, 0.92)'
   ctx.beginPath()
-  ctx.ellipse(cx, bottom + ry * 0.02, rx * 0.72, ry * 0.52, 0, 0, Math.PI * 2)
+  ctx.ellipse(cx, bottom - ry * 0.08, rx * 0.7, ry * 0.45, 0, 0, Math.PI * 2)
   ctx.fill()
   ctx.restore()
 
   ctx.save()
   ctx.strokeStyle = 'rgba(32, 12, 12, 0.62)'
-  ctx.lineWidth = Math.max(0.9, ry * 0.06)
+  ctx.lineWidth = Math.max(0.9, ry * 0.07)
   ctx.beginPath()
-  ctx.ellipse(cx, cy + ry * 0.25, rx, ry, 0, 0, Math.PI * 2)
+  ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2)
   ctx.stroke()
 
-  // Lower lip and corner shadows give the opening some depth.
-  ctx.filter = 'blur(1.2px)'
-  ctx.strokeStyle = 'rgba(92, 38, 33, 0.28)'
-  ctx.lineWidth = Math.max(1, ry * 0.1)
+  // Soft lower-lip rim so the aperture reads as lips, not a hole cut in skin.
+  ctx.filter = 'blur(1.1px)'
+  ctx.strokeStyle = 'rgba(120, 52, 48, 0.45)'
+  ctx.lineWidth = Math.max(1.2, ry * 0.14)
   ctx.beginPath()
-  ctx.moveTo(cx - rx * 0.82, cy + ry * 1.12)
-  ctx.quadraticCurveTo(cx, cy + ry * 1.32, cx + rx * 0.82, cy + ry * 1.12)
+  ctx.ellipse(cx, cy + ry * 0.08, rx * 0.96, ry * 0.92, 0, 0.15 * Math.PI, 0.85 * Math.PI)
   ctx.stroke()
   ctx.restore()
 }
@@ -403,15 +421,18 @@ function drawRoundOpening(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
+  skin: { r: number; g: number; b: number },
 ): void {
+  clearClosedLips(ctx, width, height, skin)
+
   const cx = width / 2
-  const cy = height * 0.47
-  const rx = Math.min(width * 0.16, height * 0.2)
-  const ry = height * 0.2
+  const cy = height * 0.5
+  const rx = Math.min(width * 0.16, height * 0.18)
+  const ry = height * 0.18
 
   ctx.save()
   ctx.beginPath()
-  ctx.ellipse(cx, cy + ry * 0.2, rx, ry, 0, 0, Math.PI * 2)
+  ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2)
   const gradient = ctx.createLinearGradient(0, cy - ry, 0, cy + ry * 1.4)
   gradient.addColorStop(0, '#2b1214')
   gradient.addColorStop(0.52, '#4a1c20')
@@ -419,7 +440,13 @@ function drawRoundOpening(
   ctx.fillStyle = gradient
   ctx.fill()
   ctx.strokeStyle = 'rgba(32, 12, 12, 0.62)'
-  ctx.lineWidth = Math.max(0.9, ry * 0.09)
+  ctx.lineWidth = Math.max(0.9, ry * 0.1)
+  ctx.stroke()
+  ctx.filter = 'blur(0.8px)'
+  ctx.strokeStyle = 'rgba(120, 52, 48, 0.4)'
+  ctx.lineWidth = Math.max(1.1, ry * 0.16)
+  ctx.beginPath()
+  ctx.ellipse(cx, cy, rx * 1.05, ry * 1.05, 0, 0, Math.PI * 2)
   ctx.stroke()
   ctx.restore()
 }
@@ -429,11 +456,14 @@ function drawTeethSlit(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
+  skin: { r: number; g: number; b: number },
 ): void {
+  clearClosedLips(ctx, width, height, skin)
+
   const cx = width / 2
-  const cy = height * 0.47
+  const cy = height * 0.5
   const rx = width * 0.3
-  const ry = Math.max(1.2, height * 0.05)
+  const ry = Math.max(1.4, height * 0.055)
 
   ctx.save()
   ctx.beginPath()
@@ -502,7 +532,7 @@ export function createMouthVariantTextures(
   const build = (openness: number): Texture => {
     const { canvas, ctx } = makeCanvas(w, h)
     ctx.drawImage(mouthImage, 0, 0, w, h)
-    drawOpening(ctx, w, h, openness)
+    drawOpening(ctx, w, h, openness, skin)
     return Texture.from(canvas)
   }
 
@@ -512,11 +542,11 @@ export function createMouthVariantTextures(
 
   const roundCanvas = makeCanvas(w, h)
   roundCanvas.ctx.drawImage(mouthImage, 0, 0, w, h)
-  drawRoundOpening(roundCanvas.ctx, w, h)
+  drawRoundOpening(roundCanvas.ctx, w, h, skin)
 
   const teethCanvas = makeCanvas(w, h)
   teethCanvas.ctx.drawImage(mouthImage, 0, 0, w, h)
-  drawTeethSlit(teethCanvas.ctx, w, h)
+  drawTeethSlit(teethCanvas.ctx, w, h, skin)
 
   return {
     half: { texture: build(0.14) },

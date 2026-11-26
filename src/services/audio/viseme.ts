@@ -62,14 +62,15 @@ const VISEME_TARGETS: Record<
   Exclude<VisemeId, 'rest'>,
   { openness: number; width: number; roundness: number; teeth: number }
 > = {
-  // /a/-like: jaw down, lips neutral to slightly spread.
-  wide: { openness: 0.92, width: 0.14, roundness: 0, teeth: 0 },
+  // Conversational vowels. A normal /a/ is a small part, not a shout —
+  // the fully open plate is reserved for a gasp (openness above ~0.8).
+  wide: { openness: 0.42, width: 0.1, roundness: 0, teeth: 0.15 },
   // /u/, /o/-like: lips pushed forward, small opening.
-  round: { openness: 0.58, width: -0.36, roundness: 1, teeth: 0 },
-  // /i/, /e/-like: lips spread wide, narrow slit between them.
-  narrow: { openness: 0.5, width: 0.36, roundness: 0.1, teeth: 0.2 },
-  // /s/, /f/-like: teeth almost touching, lips spread.
-  teeth: { openness: 0.32, width: 0.26, roundness: 0, teeth: 1 },
+  round: { openness: 0.36, width: -0.28, roundness: 1, teeth: 0 },
+  // /i/, /e/-like: lips barely parted.
+  narrow: { openness: 0.28, width: 0.22, roundness: 0, teeth: 0.15 },
+  // /s/, /f/-like: teeth almost touching.
+  teeth: { openness: 0.22, width: 0.16, roundness: 0, teeth: 1 },
 }
 
 export function clamp(value: number, min: number, max: number): number {

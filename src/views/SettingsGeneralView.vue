@@ -270,13 +270,13 @@ onMounted(async () => {
           <span class="panel-icon"><ShieldCheck :size="17" /></span>
           <div>
             <h2 class="panel-title">关于这套格式</h2>
-            <p class="panel-desc">自研 2.5D 分层角色包，不是 Live2D `.moc3`。</p>
+            <p class="panel-desc">自研 2.5D 分层角色包。</p>
           </div>
         </div>
         <ul class="about-list">
           <li><Sparkles :size="13" /> 本机直接请求模型服务商，没有本站服务器。</li>
           <li><Database :size="13" /> 角色包与密钥都不离开本机。</li>
-          <li><ExternalLink :size="13" /> 真 Live2D 需要在 Cubism Editor 里绑定后导入，当前版本不支持导入 `.moc3`。</li>
+          <li><ExternalLink :size="13" /> 导出 ZIP 可跨设备导入；PSD 仅供后期图层编辑。</li>
         </ul>
         <p class="panel-note">格式版本 1 · 角色包可通过 ZIP 跨设备导入，但密钥需要重新填写。</p>
       </section>

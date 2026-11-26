@@ -6,6 +6,7 @@ import type { ProviderRole } from '../../types/provider'
 import { providerNeedsUserProxy } from '../../services/platform/runtime'
 import { useProviderStore } from '../../stores/useProviderStore'
 import HelpDot from '../ui/HelpDot.vue'
+import ProviderKeyEditor from './ProviderKeyEditor.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -41,9 +42,7 @@ const meta = {
 const info = meta[props.role]
 const manualEntry = ref(false)
 
-const availableProviders = computed(() =>
-  providers.providers.filter((item) => providers.hasKey(item.id) && !!item.baseUrl.trim()),
-)
+const availableProviders = computed(() => providers.providers)
 
 const providerId = computed({
   get: () => {
@@ -81,6 +80,10 @@ const modelChoices = computed(() => {
   return model.value && !ids.includes(model.value) ? [model.value, ...ids] : ids
 })
 const showModelList = computed(() => !!provider.value && !!models.value.length && !manualEntry.value)
+const editingKey = ref(false)
+const showKeyEditor = computed(
+  () => !!provider.value && (editingKey.value || !hasKey.value),
+)
 
 const statusText = computed(() => {
   if (!availableProviders.value.length) return '未配置服务商'
@@ -112,6 +115,7 @@ async function refreshModels(force = false) {
 
 function onProviderChange(event: Event) {
   manualEntry.value = false
+  editingKey.value = false
   providerId.value = (event.target as HTMLSelectElement).value
   void refreshModels(false)
 }
@@ -157,10 +161,12 @@ watch(
         >
           <option value="">{{ availableProviders.length ? '未选择' : '暂无可用服务商' }}</option>
           <option v-for="item in availableProviders" :key="item.id" :value="item.id">
-            {{ item.label }}{{ providerNeedsUserProxy(item) ? '（网页版需代理）' : '' }}
+            {{ item.label }}{{ providers.hasKey(item.id) ? '' : '（未保存 Key）'
+            }}{{ providerNeedsUserProxy(item) ? '（网页版需代理）' : '' }}
           </option>
         </select>
       </label>
+
 
       <div class="role-field">
         <span class="field-label-row">
@@ -218,11 +224,27 @@ watch(
           :disabled="!provider"
         />
       </label>
+
+      <div v-if="provider" class="key-status">
+        <span :class="{ 'is-ok': hasKey }">
+          {{ hasKey ? 'Key 已保存' : '这个服务商还没有 Key' }}
+        </span>
+        <button
+          v-if="hasKey"
+          type="button"
+          class="key-edit"
+          @click="editingKey = !editingKey"
+        >
+          {{ editingKey ? '收起' : '改 Key' }}
+        </button>
+      </div>
+
+      <ProviderKeyEditor v-if="showKeyEditor" :provider-id="providerId" />
     </div>
 
     <p v-if="!availableProviders.length" class="role-hint">
-      还没有可用服务商。先添加服务商并测试通过，这里才会出现。
-      <RouterLink to="/settings/providers">去配置</RouterLink>
+      还没有服务商。先添加一个，这里才会出现。
+      <RouterLink to="/settings/providers/new">去添加</RouterLink>
     </p>
     <p v-else-if="modelError" class="role-note">{{ modelError }}</p>
   </div>
@@ -352,6 +374,31 @@ watch(
 
 .role-config.compact .role-fields {
   margin-top: 9px;
+}
+
+.key-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 9.5px;
+  color: var(--av-warning);
+}
+
+.key-status .is-ok {
+  color: var(--av-success);
+}
+
+.key-edit {
+  border: 0;
+  background: transparent;
+  color: var(--av-accent);
+  font-size: 9.5px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.key-edit:hover {
+  text-decoration: underline;
 }
 
 .role-note {

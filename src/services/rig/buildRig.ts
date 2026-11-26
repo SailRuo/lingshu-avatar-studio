@@ -88,32 +88,20 @@ function meshesFor(layers: BuiltLayer[]): Record<string, MeshDef> {
   return meshes
 }
 
-function bindingsFor(hasBody: boolean): BindingDef[] {  return [
-    {
-      param: 'ParamAngleX',
-      target: { kind: 'node', id: 'head', property: 'x' },
-      points: [
-        [-1, -10],
-        [0, 0],
-        [1, 10],
-      ],
-    },
-    {
-      param: 'ParamAngleY',
-      target: { kind: 'node', id: 'head', property: 'y' },
-      points: [
-        [-1, -6],
-        [0, 0],
-        [1, 6],
-      ],
-    },
+/**
+ * Head yaw/pitch must never bind to x/y translation. Sliding the head pack
+ * tears the neck seam. AngleX/Y are interpreted at runtime as rotation and
+ * foreshortening around the neck pivot; only Z is a direct rotation binding.
+ */
+function bindingsFor(hasBody: boolean): BindingDef[] {
+  return [
     {
       param: 'ParamAngleZ',
       target: { kind: 'node', id: 'head', property: 'rotation' },
       points: [
-        [-1, -0.06],
+        [-1, -0.12],
         [0, 0],
-        [1, 0.06],
+        [1, 0.12],
       ],
     },
     ...(hasBody
@@ -268,7 +256,11 @@ export function buildRig(
         ],
       },
     },
-    limits: { angleX: 0.45, angleY: 0.35, angleZ: 0.25 },
+    // Keep yaw/pitch limits modest: without side-face textures a large angle
+    // only reads as stretch. Z tilt is the honest motion we can do from one plate.
+    limits: { angleX: 0.35, angleY: 0.2, angleZ: 0.35 },
+    // Mouth field is kept for optional authoring tools, but the runtime prefers
+    // texture mouth states / painted variants over mesh tearing.
     ...(mouthField ? { mouth: mouthField } : {}),
   }
 
@@ -280,7 +272,7 @@ export function buildRig(
     capabilities: {
       layered: tier !== 'portrait',
       blink: hasEyes ? 'warp' : 'none',
-      mouth: hasMouth ? 'warp' : 'none',
+      mouth: hasMouth ? 'texture' : 'none',
       hair: hasHair,
     },
   }

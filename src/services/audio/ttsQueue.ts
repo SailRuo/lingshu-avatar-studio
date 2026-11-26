@@ -1,6 +1,7 @@
 import { splitSpeechSentences } from '../providers/tts'
 import { SpeechPlayer } from './player'
 import { PcmStreamPlayer } from './pcmStreamPlayer'
+import type { MouthStateId } from '../../types/character'
 import type { MouthShape, VisemeMode } from './viseme'
 
 export interface LiveSpeechHandlers {
@@ -42,6 +43,12 @@ export class SpeechQueue {
     return this.mouthShape().openness
   }
 
+  /** The plate for the syllable being heard, or null when the text is missing. */
+  mouthState(): MouthStateId | null {
+    if (this.stream.isActive) return this.stream.mouthState()
+    return this.player.mouthState()
+  }
+
   /** The mouth shape that belongs to the audio currently being heard. */
   mouthShape(): MouthShape {
     if (this.stream.isActive) return this.stream.shape()
@@ -67,7 +74,7 @@ export class SpeechQueue {
         options.onSentence?.(sentence, index)
         const blob = await options.synthesize!(sentence, controller.signal)
         if (controller.signal.aborted) break
-        await this.player.play(blob, { visemeMode: options.visemeMode })
+        await this.player.play(blob, { visemeMode: options.visemeMode, text: sentence })
       }
     } catch (err) {
       if (!controller.signal.aborted) options.onError?.(err)
@@ -84,7 +91,7 @@ export class SpeechQueue {
     this.controller = controller
     this.running = true
     try {
-      await this.stream.prepare({ visemeMode: options.visemeMode })
+      await this.stream.prepare({ visemeMode: options.visemeMode, text })
       await options.live!.run(text, {
         onAudio: (pcm, sampleRate) => this.stream.append(pcm, sampleRate),
         signal: controller.signal,

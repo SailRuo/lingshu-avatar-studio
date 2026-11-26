@@ -117,7 +117,7 @@ onMounted(async () => {
         <div class="hero-facts">
           <span><KeyRound :size="14" /> BYOK · 本地密钥</span>
           <span><ScanFace :size="14" /> 自动分层与绑骨</span>
-          <span><Sparkles :size="14" /> 不是 Live2D，不生成 .moc3</span>
+          <span><Sparkles :size="14" /> 自研 2.5D 角色包</span>
         </div>
       </div>
 
@@ -308,6 +308,7 @@ onMounted(async () => {
 .hero-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: stretch;
   gap: 12px;
   margin-top: 28px;
 }

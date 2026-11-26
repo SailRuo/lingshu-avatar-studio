@@ -7,12 +7,14 @@ import SettingsProvidersView from '../views/SettingsProvidersView.vue'
 import SettingsProviderCreateView from '../views/SettingsProviderCreateView.vue'
 import SettingsProviderView from '../views/SettingsProviderView.vue'
 import SettingsGeneralView from '../views/SettingsGeneralView.vue'
+import DemoRecordView from '../views/DemoRecordView.vue'
 
 const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     { path: '/', name: 'home', component: HomeView },
     { path: '/create', name: 'create', component: CreateView },
+    { path: '/demo/record', name: 'demo-record', component: DemoRecordView },
     { path: '/character/:id', name: 'character', component: CharacterView },
     { path: '/character/:id/edit', name: 'character-edit', component: CharacterEditView },
     { path: '/settings/providers', name: 'providers', component: SettingsProvidersView },

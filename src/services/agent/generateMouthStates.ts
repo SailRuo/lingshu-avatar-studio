@@ -17,12 +17,12 @@ import { providerSupportsMaskEdit } from './redrawPart'
 import { composeWithoutMouth } from './openMouthReference'
 import type { CharacterProgressEvent } from './createCharacter'
 
+/** The pictures speech actually switches. Closed lips stay on the original face. */
 const GENERATED_STATES: Array<Exclude<MouthStateId, 'rest'>> = [
-  'half',
   'open',
   'round',
-  'wide',
   'teeth',
+  'purse',
 ]
 
 const STATE_LABELS: Record<MouthStateId, string> = {
@@ -30,24 +30,22 @@ const STATE_LABELS: Record<MouthStateId, string> = {
   half: '微开',
   open: '张嘴',
   round: '圆唇',
+  purse: '撮唇',
   wide: '微笑',
   teeth: '露齿',
+  frown: '撇嘴',
 }
 
 /**
- * The instruction shared by every state.
- *
- * Two things matter here. The model must be told that the jaw moves — a
- * mouth-only instruction produces a mouth floating on a static chin. And it
- * must be told to leave the rest of the face alone; the face crop already
- * makes that easy, but the wording keeps the result inside the crop.
+ * The chin stays where it is. A jaw-drop instruction makes the mouth float
+ * onto the chin, which is the failure this pipeline is built to avoid.
  */
 const COMMON_PROMPT = [
-  'This is a 2D avatar edit. Same character, same facial identity, art style, lighting and camera angle.',
-  'Change only the mouth, the lower jaw and the chin.',
-  'The chin and jawline move as described; they must not stay in place.',
-  'The lower lip and chin travel together, the skin under the lower lip stretches, and the neck stays connected to the jaw.',
-  'Keep the upper lip, nose, eyes, cheeks, ears, hair and background exactly as they are.',
+  'Same drawing, same person, same lips, same lip color, same place on the face.',
+  'Change only how far these lips are parted.',
+  'Do not drop the chin. Do not move the jawline. Do not show a tongue.',
+  'Do not make a black hole or a perfect circle.',
+  'Keep the nose, eyes, cheeks, ears, hair and background unchanged.',
 ].join(' ')
 
 /**
@@ -63,11 +61,13 @@ const SMILE_COMMON_PROMPT = [
 ].join(' ')
 
 const STATE_PROMPTS: Record<Exclude<MouthStateId, 'rest'>, string> = {
-  half: 'Drop the lower jaw a little (about 5 px). Part the lips slightly: a small gap, the upper teeth just barely visible. Relaxed half-open speaking mouth.',
-  open: 'Drop the lower jaw noticeably (about 14 px). Open the mouth into a tall oval with a hint of the upper teeth and the dark interior. Natural speech, not a scream.',
-  round: 'Drop the lower jaw slightly (about 7 px). Round the lips and push them slightly forward as if saying "oh" or "oo": small circular opening, no teeth visible.',
-  wide: 'Smile warmly. The mouth corners lift up, the cheeks rise, the lips are closed or only slightly parted, and a little of the upper teeth may show. Do not spread the lips into a flat "ee" shape; the smile should look warm and relaxed. The lower jaw stays almost still.',
-  teeth: 'Drop the lower jaw only a tiny amount (about 3 px). Part the lips slightly so the upper and lower front teeth are nearly touching, as if saying "sss" or "fff". A dark gap must be visible between the teeth; the teeth are attached to the gums with a soft shadow behind them, natural slightly irregular edges, not flat and not floating.',
+  half: 'Part these lips a little. A short row of upper teeth, and a thin dark opening under them. Wider than tall. The chin does not move.',
+  open: 'Part these lips for the vowel a. Show the upper teeth and a dark mouth interior under them. The opening is wider than it is tall. Natural speech, not a scream.',
+  round: 'Part these lips into a soft oval for the vowel o. Wider than tall, not a circle and not a hole. The chin does not move.',
+  purse: 'Part these lips into a short narrow gap for the vowel u. Corners pulled in, smaller than the oval. Not a circle and not a vertical slot. The chin does not move.',
+  wide: 'Smile warmly. The mouth corners lift up, the cheeks rise, the lips are closed or only slightly parted, and a little of the upper teeth may show. The lower jaw stays still.',
+  teeth: 'The mouth stays nearly closed. Separate the lips only a little, so a short row of the upper teeth shows and a thin dark opening sits under those teeth. The lips still meet at both corners. Do not open a deep mouth.',
+  frown: 'Close the mouth and pull the corners down into a frown. Do not open the lips. Keep the jaw, chin, eyes, and the size of the head exactly as they are.',
 }
 
 export interface GenerateMouthStatesOptions {
@@ -182,10 +182,10 @@ export async function generateMouthStates(
       progress: 0.1 + (0.8 * index) / Math.max(1, work.length),
     })
     let accepted = false
-    for (let attempt = 0; attempt < 2 && !accepted; attempt += 1) {
+    for (let attempt = 0; attempt < 3 && !accepted; attempt += 1) {
       try {
         const statePrompt = STATE_PROMPTS[state as Exclude<MouthStateId, 'rest'>]
-        const commonPrompt = state === 'wide' ? SMILE_COMMON_PROMPT : COMMON_PROMPT
+        const commonPrompt = state === 'wide' || state === 'frown' ? SMILE_COMMON_PROMPT : COMMON_PROMPT
         const edited = await editImage({
           provider,
           apiKey: options.apiKey,
@@ -195,6 +195,7 @@ export async function generateMouthStates(
           image: workImageBlob,
           mask: maskBlob,
           signal,
+          promptExtend: false,
         })
         const aspect = edited.width / Math.max(1, edited.height)
         if (Math.abs(aspect - crop.w / crop.h) > 0.12) {
@@ -202,27 +203,25 @@ export async function generateMouthStates(
           continue
         }
         const editedCrop = await scaleBlobToCanvas(edited.blob, crop.w, crop.h)
-        const outside = outsideDiff(baseFlat, flattenOnColor(editedCrop, '#ffffff'), patchInCrop)
-        const stats = mouthStats(editedCrop, mouthInCrop)
-        // A smile can be closed-lipped, so it must not be rejected for having
-        // no dark mouth interior. The speaking states still need one.
-        const darkOk =
-          state === 'open' ? stats.dark > 0.03 : state === 'wide' ? true : stats.dark > 0.004
-        const valid = outside < 10 && darkOk
-        if (!valid) {
-          notes.push(
-            `${STATE_LABELS[state]}：校验未通过（框外差异 ${outside.toFixed(1)}，暗部 ${(stats.dark * 100).toFixed(1)}%），已重试。`,
-          )
-          continue
-        }
         const offset = findOffset(baseCrop, editedCrop, noseRegion(crop, mouthBox), 12)
         const aligned = shiftCanvas(editedCrop, -offset.x, -offset.y)
-        layers[`mouthState_${state}`] = await makePatch(aligned, patchInCrop, patchFeather)
+        // The model redraws the whole face. Keep only the lip ellipse, so the
+        // chin and the rest of the head stay the original pixels.
+        const pasted = pasteMouthEllipse(baseCrop, aligned, mouthInCrop)
+        const problem = openingProblem(state, pasted, mouthInCrop)
+        if (problem && state !== 'wide' && state !== 'frown') {
+          notes.push(`${STATE_LABELS[state]}：${problem}，已重试。`)
+          continue
+        }
+        layers[`mouthState_${state}`] = await makePatch(pasted, patchInCrop, patchFeather)
         states[state] = { layer: `mouthState_${state}`, box: patchBox }
         generated.push(state)
         accepted = true
       } catch (err) {
         notes.push(`${STATE_LABELS[state]}：${err instanceof Error ? err.message : '生成失败'}`)
+        if (err instanceof ProviderError && err.kind === 'rate_limit' && attempt < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 8000 * (attempt + 1)))
+        }
       }
     }
     if (!accepted) failed.push(state)
@@ -237,7 +236,7 @@ export async function generateMouthStates(
             x: mouthBox.x + mouthBox.w / 2,
             y: mouthBox.y - mouthBox.h * 0.8,
           },
-          crossfadeMs: 110,
+          crossfadeMs: 45,
           rest: 'rest',
           states,
         }
@@ -292,8 +291,8 @@ async function composeClosedMouth(record: CharacterRecord): Promise<HTMLCanvasEl
  *
  * Sending the whole character makes the model redraw the body and background;
  * a crop from the forehead to the neck keeps the edit inside the face. The
- * mouth is placed at 60% of the crop height, which leaves room for a dropped
- * jaw below it.
+ * mouth sits in the middle of the crop. Leaving empty space under the chin
+ * makes the model drop the jaw into it.
  */
 function faceCropFor(record: CharacterRecord, mouthBox: Rect): Rect {
   const { width, height } = record.manifest.canvas
@@ -306,7 +305,7 @@ function faceCropFor(record: CharacterRecord, mouthBox: Rect): Rect {
     cropW = Math.min(width, cropH / 1.375)
   }
   const x = clamp(centerX - cropW / 2, 0, width - cropW)
-  const y = clamp(centerY - cropH * 0.6, 0, height - cropH)
+  const y = clamp(centerY - cropH * 0.5, 0, height - cropH)
   return roundRect({ x, y, w: cropW, h: cropH })
 }
 
@@ -415,49 +414,135 @@ function shiftCanvas(source: HTMLCanvasElement, dx: number, dy: number): HTMLCan
   return out
 }
 
-/** Mean RGB difference outside the mouth+chin box, 0..255. */
-function outsideDiff(a: HTMLCanvasElement, b: HTMLCanvasElement, box: Rect): number {
-  const ctxA = a.getContext('2d', { willReadFrequently: true })
-  const ctxB = b.getContext('2d', { willReadFrequently: true })
-  if (!ctxA || !ctxB) return 0
-  const da = ctxA.getImageData(0, 0, a.width, a.height).data
-  const db = ctxB.getImageData(0, 0, b.width, b.height).data
-  let sum = 0
-  let count = 0
-  for (let y = 0; y < a.height; y += 2) {
-    for (let x = 0; x < a.width; x += 2) {
-      if (x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h) continue
-      const i = (y * a.width + x) * 4
-      sum +=
-        (Math.abs(da[i] - db[i]) +
-          Math.abs(da[i + 1] - db[i + 1]) +
-          Math.abs(da[i + 2] - db[i + 2])) /
-        3
-      count += 1
+/**
+ * Copies only the lip ellipse from the edit onto the original face.
+ * Pixels outside the ellipse, including the chin, stay the original drawing.
+ */
+function pasteMouthEllipse(
+  base: HTMLCanvasElement,
+  edited: HTMLCanvasElement,
+  mouth: Rect,
+): HTMLCanvasElement {
+  const out = createCanvas(base.width, base.height)
+  const ctx = out.getContext('2d')
+  if (!ctx) return base
+  ctx.drawImage(base, 0, 0)
+  const baseCtx = base.getContext('2d', { willReadFrequently: true })
+  const editCtx = edited.getContext('2d', { willReadFrequently: true })
+  if (!baseCtx || !editCtx) return out
+  const cx = mouth.x + mouth.w / 2
+  const cy = mouth.y + mouth.h / 2
+  const rx = Math.max(12, mouth.w * 0.85)
+  const ry = Math.max(12, mouth.h * 1.8)
+  const x0 = clamp(Math.floor(cx - rx * 1.12), 0, base.width - 1)
+  const y0 = clamp(Math.floor(cy - ry * 1.12), 0, base.height - 1)
+  const x1 = clamp(Math.ceil(cx + rx * 1.12), x0 + 1, base.width)
+  const y1 = clamp(Math.ceil(cy + ry * 1.12), y0 + 1, base.height)
+  const bw = x1 - x0
+  const bh = y1 - y0
+  const baseData = baseCtx.getImageData(x0, y0, bw, bh)
+  const editData = editCtx.getImageData(x0, y0, bw, bh)
+  const outData = ctx.getImageData(x0, y0, bw, bh)
+  const skinAt = (data: Uint8ClampedArray, index: number) => {
+    const r = data[index] ?? 0
+    const g = data[index + 1] ?? 0
+    const b = data[index + 2] ?? 0
+    const a = data[index + 3] ?? 0
+    return a > 220 && r > 200 && g > 155 && b > 125 && r - b < 110 && b < 230
+  }
+  const bias = [0, 0, 0]
+  let samples = 0
+  const sumBase = [0, 0, 0]
+  const sumEdit = [0, 0, 0]
+  for (let y = 0; y < bh; y += 1) {
+    for (let x = 0; x < bw; x += 1) {
+      const d = Math.hypot((x0 + x - cx) / rx, (y0 + y - cy) / ry)
+      if (d < 0.92 || d > 1.08) continue
+      const index = (y * bw + x) * 4
+      if (!skinAt(baseData.data, index) || !skinAt(editData.data, index)) continue
+      for (let channel = 0; channel < 3; channel += 1) {
+        sumBase[channel] += baseData.data[index + channel] ?? 0
+        sumEdit[channel] += editData.data[index + channel] ?? 0
+      }
+      samples += 1
     }
   }
-  return count ? sum / count : 0
+  if (samples > 0) {
+    for (let channel = 0; channel < 3; channel += 1) {
+      bias[channel] = Math.round(sumBase[channel] / samples - sumEdit[channel] / samples)
+    }
+  }
+  for (let y = 0; y < bh; y += 1) {
+    for (let x = 0; x < bw; x += 1) {
+      const d = Math.hypot((x0 + x - cx) / rx, (y0 + y - cy) / ry)
+      if (d >= 1.08) continue
+      const index = (y * bw + x) * 4
+      let r = editData.data[index] ?? 0
+      let g = editData.data[index + 1] ?? 0
+      let b = editData.data[index + 2] ?? 0
+      if (skinAt(editData.data, index)) {
+        r = clamp(r + bias[0], 0, 255)
+        g = clamp(g + bias[1], 0, 255)
+        b = clamp(b + bias[2], 0, 255)
+      }
+      const t = d <= 0.92 ? 1 : (1.08 - d) / 0.16
+      outData.data[index] = Math.round(r * t + (baseData.data[index] ?? 0) * (1 - t))
+      outData.data[index + 1] = Math.round(g * t + (baseData.data[index + 1] ?? 0) * (1 - t))
+      outData.data[index + 2] = Math.round(b * t + (baseData.data[index + 2] ?? 0) * (1 - t))
+      outData.data[index + 3] = baseData.data[index + 3] ?? 255
+    }
+  }
+  ctx.putImageData(outData, x0, y0)
+  return out
 }
 
-/** Share of dark (mouth interior) and bright (teeth/skin) pixels. */
-function mouthStats(canvas: HTMLCanvasElement, box: Rect): { dark: number; bright: number } {
+/** Why this opening cannot be used, or null when it is a usable mouth. */
+function openingProblem(
+  state: MouthStateId,
+  canvas: HTMLCanvasElement,
+  mouth: Rect,
+): string | null {
   const ctx = canvas.getContext('2d', { willReadFrequently: true })
-  if (!ctx) return { dark: 0, bright: 0 }
-  const x = Math.max(0, Math.round(box.x + box.w * 0.2))
-  const y = Math.max(0, Math.round(box.y + box.h * 0.05))
-  const w = Math.max(1, Math.round(box.w * 0.6))
-  const h = Math.max(1, Math.round(box.h * 0.95))
-  const data = ctx.getImageData(x, y, w, h).data
-  let dark = 0
-  let bright = 0
-  let count = 0
-  for (let i = 0; i < data.length; i += 4) {
-    const value = (data[i] + data[i + 1] + data[i + 2]) / 3
-    if (value < 100) dark += 1
-    if (value > 195) bright += 1
-    count += 1
+  if (!ctx) return null
+  const cx = mouth.x + mouth.w / 2
+  const cy = mouth.y + mouth.h / 2
+  const rx = Math.max(12, mouth.w * 0.85)
+  const ry = Math.max(12, mouth.h * 1.8)
+  const x0 = clamp(Math.floor(cx - rx), 0, canvas.width - 1)
+  const y0 = clamp(Math.floor(cy - ry), 0, canvas.height - 1)
+  const x1 = clamp(Math.ceil(cx + rx), x0 + 1, canvas.width)
+  const y1 = clamp(Math.ceil(cy + ry), y0 + 1, canvas.height)
+  const data = ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data
+  let minX = x1
+  let maxX = x0
+  let minY = y1
+  let maxY = y0
+  let marks = 0
+  for (let y = y0; y < y1; y += 1) {
+    for (let x = x0; x < x1; x += 1) {
+      if (Math.hypot((x - cx) / rx, (y - cy) / ry) > 1) continue
+      const index = ((y - y0) * (x1 - x0) + (x - x0)) * 4
+      const r = data[index] ?? 255
+      const g = data[index + 1] ?? 255
+      const b = data[index + 2] ?? 255
+      const dark = r < 110 && g < 85 && b < 85
+      const tooth = r > 200 && g > 185 && b > 165 && r - b < 80
+      if (!dark && !tooth) continue
+      marks += 1
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
+    }
   }
-  return count ? { dark: dark / count, bright: bright / count } : { dark: 0, bright: 0 }
+  if (marks < 8) return '嘴几乎没张开'
+  const width = maxX - minX + 1
+  const height = maxY - minY + 1
+  // The paste is already clipped to the lip ellipse, so the opening cannot
+  // grow past the lips. Reject only a vertical slot or a near-circle.
+  if (height > width * 1.05) return '开口变成了竖缝'
+  if (state === 'round' && height > width * 0.9) return '圆口太圆了'
+  return null
 }
 
 /**

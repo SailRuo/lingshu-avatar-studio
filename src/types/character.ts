@@ -54,11 +54,11 @@ export interface TextureDef {
 /**
  * A pre-rendered mouth state.
  *
- * `rest`, `half`, `open`, `round`, `wide` and `teeth` are complete pictures of
- * the mouth and chin, produced once per character by a local instruction edit.
+ * `rest`, `half`, `open`, `round`, `purse`, `wide`, `teeth` and `frown` are
+ * pictures of the mouth, produced once per character. Only the mouth pixels change.
  * The runtime crossfades between them instead of deforming a closed mouth.
  */
-export type MouthStateId = 'rest' | 'half' | 'open' | 'round' | 'wide' | 'teeth'
+export type MouthStateId = 'rest' | 'half' | 'open' | 'round' | 'purse' | 'wide' | 'teeth' | 'frown'
 
 export interface MouthStateDef {
   /** Key in `CharacterRecord.layers`, e.g. `mouthState_open`. */

@@ -13,11 +13,12 @@ export function classifyMouthShape(shape: MouthShape): MouthStateId {
   const teeth = Math.max(0, Math.min(1, shape.teeth))
   const roundness = Math.max(0, Math.min(1, shape.roundness))
   const width = Math.max(-1, Math.min(1, shape.width))
-  if (openness < 0.1) return 'rest'
-  if (teeth > 0.5 && openness < 0.55) return 'teeth'
-  if (roundness > 0.6) return 'round'
-  if (width > 0.45 && openness < 0.72) return 'wide'
-  if (openness > 0.62) return 'open'
+  if (openness < 0.12) return 'rest'
+  if (teeth > 0.5 && openness < 0.7) return 'teeth'
+  if (roundness > 0.6 && openness < 0.75) return 'round'
+  if (width > 0.45 && openness < 0.75) return 'wide'
+  // The open plate is a full gasp. Ordinary vowels stay on the small part.
+  if (openness > 0.78) return 'open'
   return 'half'
 }
 

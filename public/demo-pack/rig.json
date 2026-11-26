@@ -1,0 +1,342 @@
+{
+  "bindings": [
+    {
+      "param": "ParamAngleX",
+      "points": [
+        [
+          -1,
+          -10
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          10
+        ]
+      ],
+      "target": {
+        "id": "head",
+        "kind": "node",
+        "property": "x"
+      }
+    },
+    {
+      "param": "ParamAngleY",
+      "points": [
+        [
+          -1,
+          -6
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          6
+        ]
+      ],
+      "target": {
+        "id": "head",
+        "kind": "node",
+        "property": "y"
+      }
+    },
+    {
+      "param": "ParamAngleZ",
+      "points": [
+        [
+          -1,
+          -0.06
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          0.06
+        ]
+      ],
+      "target": {
+        "id": "head",
+        "kind": "node",
+        "property": "rotation"
+      }
+    },
+    {
+      "param": "ParamBodyAngleX",
+      "points": [
+        [
+          -1,
+          -0.025
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          0.025
+        ]
+      ],
+      "target": {
+        "id": "body",
+        "kind": "node",
+        "property": "rotation"
+      }
+    }
+  ],
+  "canvas": {
+    "height": 1536,
+    "width": 1142
+  },
+  "formatVersion": 1,
+  "limits": {
+    "angleX": 0.45,
+    "angleY": 0.35,
+    "angleZ": 0.25
+  },
+  "meshes": {
+    "body": {
+      "cols": 12,
+      "deformers": [
+        {
+          "amplitude": 1.6,
+          "axis": "y",
+          "periodMs": 4200,
+          "type": "breath"
+        }
+      ],
+      "falloff": "bottom",
+      "rows": 16
+    },
+    "eyeL": {
+      "cols": 4,
+      "deformers": [],
+      "falloff": "none",
+      "rows": 4
+    },
+    "eyeR": {
+      "cols": 4,
+      "deformers": [],
+      "falloff": "none",
+      "rows": 4
+    },
+    "hairBack": {
+      "cols": 12,
+      "deformers": [
+        {
+          "amplitude": 3.5,
+          "axis": "x",
+          "frequency": 0.24,
+          "phaseJitter": 0.5,
+          "type": "sway"
+        }
+      ],
+      "falloff": "top",
+      "rows": 20
+    },
+    "hairFront": {
+      "cols": 16,
+      "deformers": [
+        {
+          "amplitude": 5,
+          "axis": "x",
+          "frequency": 0.32,
+          "phaseJitter": 0.4,
+          "type": "sway"
+        },
+        {
+          "param": "ParamAngleX",
+          "scale": 1,
+          "type": "headParallax"
+        }
+      ],
+      "falloff": "top",
+      "rows": 24
+    },
+    "head": {
+      "cols": 10,
+      "deformers": [
+        {
+          "param": "ParamAngleX",
+          "scale": 1,
+          "type": "headParallax"
+        }
+      ],
+      "falloff": "none",
+      "rows": 12
+    },
+    "mouth": {
+      "cols": 4,
+      "deformers": [],
+      "falloff": "none",
+      "rows": 4
+    }
+  },
+  "motions": {
+    "idle": {
+      "durationMs": 6400,
+      "loop": true,
+      "tracks": [
+        {
+          "keys": [
+            [
+              0,
+              0.08
+            ],
+            [
+              1600,
+              0.24
+            ],
+            [
+              3200,
+              0.02
+            ],
+            [
+              4800,
+              -0.2
+            ],
+            [
+              6400,
+              0.08
+            ]
+          ],
+          "param": "ParamAngleX"
+        },
+        {
+          "keys": [
+            [
+              0,
+              0
+            ],
+            [
+              1600,
+              0.14
+            ],
+            [
+              3200,
+              0
+            ],
+            [
+              4800,
+              -0.12
+            ],
+            [
+              6400,
+              0
+            ]
+          ],
+          "param": "ParamBodyAngleX"
+        }
+      ]
+    }
+  },
+  "nodes": [
+    {
+      "depth": 0,
+      "id": "root",
+      "parent": null,
+      "pivot": {
+        "x": 571,
+        "y": 1443.84
+      }
+    },
+    {
+      "depth": 0.2,
+      "id": "body",
+      "parent": "root",
+      "pivot": {
+        "x": 571,
+        "y": 1443.84
+      }
+    },
+    {
+      "depth": 0.6,
+      "id": "head",
+      "parent": "body",
+      "pivot": {
+        "x": 570.7717436154684,
+        "y": 799.3757121948242
+      }
+    }
+  ],
+  "parameters": [
+    {
+      "default": 0,
+      "id": "ParamAngleX",
+      "labelZh": "头部左右",
+      "max": 1,
+      "min": -1,
+      "smoothingMs": 140
+    },
+    {
+      "default": 0,
+      "id": "ParamAngleY",
+      "labelZh": "头部上下",
+      "max": 1,
+      "min": -1,
+      "smoothingMs": 140
+    },
+    {
+      "default": 0,
+      "id": "ParamAngleZ",
+      "labelZh": "头部倾斜",
+      "max": 1,
+      "min": -1,
+      "smoothingMs": 160
+    },
+    {
+      "default": 0,
+      "id": "ParamBodyAngleX",
+      "labelZh": "身体摆动",
+      "max": 1,
+      "min": -1,
+      "smoothingMs": 220
+    },
+    {
+      "default": 0,
+      "id": "ParamBreath",
+      "labelZh": "呼吸",
+      "max": 1,
+      "min": 0,
+      "smoothingMs": 0
+    },
+    {
+      "default": 1,
+      "id": "ParamEyeLOpen",
+      "labelZh": "左眼开合",
+      "max": 1,
+      "min": 0,
+      "smoothingMs": 40
+    },
+    {
+      "default": 1,
+      "id": "ParamEyeROpen",
+      "labelZh": "右眼开合",
+      "max": 1,
+      "min": 0,
+      "smoothingMs": 40
+    },
+    {
+      "default": 0,
+      "id": "ParamMouthOpenY",
+      "labelZh": "嘴张开",
+      "max": 1,
+      "min": 0,
+      "smoothingMs": 45
+    },
+    {
+      "default": 0,
+      "id": "ParamMouthForm",
+      "labelZh": "嘴形",
+      "max": 1,
+      "min": -1,
+      "smoothingMs": 90
+    }
+  ],
+  "states": []
+}
