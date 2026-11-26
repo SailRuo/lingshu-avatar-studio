@@ -1,19 +1,19 @@
 import { strToU8, zipSync, type Zippable } from 'fflate'
-import type { CharacterRecord } from '../../types/character'
+import { isFaceRecord, type AnyCharacterRecord } from '../../types/character'
 import { getPlatform, isNativeRuntime } from '../platform/bridge'
 
 async function blobToBytes(blob: Blob): Promise<Uint8Array> {
   return new Uint8Array(await blob.arrayBuffer())
 }
 
-export async function exportCharacterZip(record: CharacterRecord): Promise<Blob> {
+export async function exportCharacterZip(record: AnyCharacterRecord): Promise<Blob> {
   const files: Zippable = {
     'manifest.json': strToU8(JSON.stringify(record.manifest, null, 2)),
-    'rig.json': strToU8(JSON.stringify(record.rig, null, 2)),
     'persona.json': strToU8(JSON.stringify(record.persona, null, 2)),
   }
+  if (!isFaceRecord(record)) files['rig.json'] = strToU8(JSON.stringify(record.rig, null, 2))
   for (const [layerId, blob] of Object.entries(record.layers)) {
-    files[`layers/${layerId}.png`] = [await blobToBytes(blob), { level: 6 }]
+    if (blob) files[`layers/${layerId}.png`] = [await blobToBytes(blob), { level: 6 }]
   }
   if (record.thumbnail) {
     files['thumbnail.png'] = [await blobToBytes(record.thumbnail), { level: 6 }]

@@ -1,4 +1,4 @@
-import type { CharacterManifest, CharacterTier } from './character'
+import type { AnyCharacterTier, CharacterManifest, FaceManifest } from './character'
 import type { Persona } from './persona'
 import type { RigDocument } from './rig'
 
@@ -90,11 +90,11 @@ export interface PlatformCharacterLayer {
 export interface PlatformCharacterPayload {
   id: string
   name: string
-  tier: CharacterTier
+  tier: AnyCharacterTier
   createdAt: number
   updatedAt: number
-  manifest: CharacterManifest
-  rig: RigDocument
+  manifest: CharacterManifest | FaceManifest
+  rig: RigDocument | Record<string, never>
   persona: Persona
   thumbnail: PlatformBlobPayload | null
   layers: PlatformCharacterLayer[]
@@ -103,7 +103,7 @@ export interface PlatformCharacterPayload {
 export interface PlatformCharacterListRow {
   id: string
   name: string
-  tier: CharacterTier
+  tier: AnyCharacterTier
   updatedAt: number
   thumbnail: Uint8Array | null
   thumbnailMime: string | null
@@ -112,11 +112,11 @@ export interface PlatformCharacterListRow {
 export interface PlatformCharacterRecord {
   id: string
   name: string
-  tier: CharacterTier
+  tier: AnyCharacterTier
   createdAt: number
   updatedAt: number
-  manifest: CharacterManifest
-  rig: RigDocument
+  manifest: CharacterManifest | FaceManifest
+  rig: RigDocument | Record<string, never>
   persona: Persona
   thumbnail: PlatformBlobPayload | null
   layers: PlatformCharacterLayer[]

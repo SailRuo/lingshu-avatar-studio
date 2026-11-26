@@ -9,7 +9,7 @@ import {
   Save,
   Volume2,
 } from 'lucide-vue-next'
-import type { CharacterRecord } from '../types/character'
+import { isFaceRecord, type AnyCharacterRecord } from '../types/character'
 import { useCharacterStore } from '../stores/useCharacterStore'
 import { useProviderStore } from '../stores/useProviderStore'
 import { useUiStore } from '../stores/useUiStore'
@@ -23,7 +23,7 @@ const characters = useCharacterStore()
 const providers = useProviderStore()
 const ui = useUiStore()
 
-const record = ref<CharacterRecord | null>(null)
+const record = ref<AnyCharacterRecord | null>(null)
 const loading = ref(true)
 const notFound = ref(false)
 const saving = ref(false)
@@ -93,8 +93,14 @@ const globalTtsProvider = computed(() =>
   providers.isRoleReady('tts') ? providers.roleProvider('tts') : undefined,
 )
 
+const layered = computed(() => (record.value && !isFaceRecord(record.value) ? record.value : null))
+const canvasSize = computed(() => {
+  const current = record.value
+  if (!current) return { width: 0, height: 0 }
+  return isFaceRecord(current) ? current.manifest.face : current.manifest.canvas
+})
 const layerEntries = computed(() =>
-  Object.values(record.value?.manifest.layers ?? {}).filter(Boolean).sort((a, b) => (a?.z ?? 0) - (b?.z ?? 0)),
+  Object.values(layered.value?.manifest.layers ?? {}).filter(Boolean).sort((a, b) => (a?.z ?? 0) - (b?.z ?? 0)),
 )
 
 function formatDate(ts: number): string {
@@ -325,11 +331,11 @@ onMounted(async () => {
         <section class="av-card side-card">
           <p class="av-kicker">Notes</p>
           <h2 class="side-title"><MessageSquareText :size="16" /> 绑定说明</h2>
-          <ul v-if="record.manifest.notes?.length" class="notes-list">
-            <li v-for="note in record.manifest.notes" :key="note">{{ note }}</li>
+          <ul v-if="layered?.manifest.notes?.length" class="notes-list">
+            <li v-for="note in layered.manifest.notes" :key="note">{{ note }}</li>
           </ul>
           <p v-else class="side-note">没有降级或缺失图层的提示。</p>
-          <p class="side-note">画布 {{ record.manifest.canvas.width }} × {{ record.manifest.canvas.height }} · 更新于 {{ formatDate(record.updatedAt) }}</p>
+          <p class="side-note">画布 {{ canvasSize.width }} × {{ canvasSize.height }} · 更新于 {{ formatDate(record.updatedAt) }}</p>
         </section>
       </aside>
     </div>

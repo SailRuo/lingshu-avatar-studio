@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { RouterLink } from 'vue-router'
-import { ArrowLeft, ArrowRight, Check, ImageUp, LoaderCircle, Music, Play, RotateCcw, Square, Wand2 } from 'lucide-vue-next'
+import { RouterLink, useRouter } from 'vue-router'
+import { ArrowLeft, ArrowRight, Check, ImageUp, LoaderCircle, Music, Play, RotateCcw, Save, Square, Wand2 } from 'lucide-vue-next'
 import BaseButton from '../components/ui/BaseButton.vue'
 import FaceStage from '../components/stage/FaceStage.vue'
 import LandmarkEditor from '../components/create/LandmarkEditor.vue'
 import { useProviderStore } from '../stores/useProviderStore'
+import { useCharacterStore } from '../stores/useCharacterStore'
+import { useUiStore } from '../stores/useUiStore'
+import { defaultPersona } from '../services/agent/persona'
+import { buildFaceRecord, canvasToPng, faceThumbnail } from '../services/face25d/pack'
 import { userMessageForError } from '../services/providers/http'
 import { openTrack, sampleTrack } from '../services/audio/openTrack'
 import { detectFaceShapes } from '../services/face25d/detect/mediapipe'
@@ -14,16 +18,20 @@ import { applyForeground, findForeground, hairWeightsFor, hasTransparency, loadW
 import { deriveRig, parseFaceRig, sampleMouthLine, type FaceShapes } from '../services/face25d/rig'
 import type { FaceRig } from '../services/face25d/types'
 
-type Step = 1 | 2 | 3 | 4
+type Step = 1 | 2 | 3 | 4 | 5
 type ClosedSource = 'generated' | 'procedural' | 'uploaded' | 'sample'
 
 const providers = useProviderStore()
+const characters = useCharacterStore()
+const ui = useUiStore()
+const router = useRouter()
 
 const steps: Array<{ id: Step; label: string; detail: string }> = [
   { id: 1, label: '选图', detail: '一张正脸立绘或照片' },
   { id: 2, label: '确认五官', detail: '眼眶、瞳孔、嘴角' },
   { id: 3, label: '闭眼图', detail: '用来眨眼' },
   { id: 4, label: '试说话', detail: '音频驱动口型' },
+  { id: 5, label: '保存', detail: '名字和人设' },
 ]
 const BACKGROUNDS = [
   { id: 'paper', label: '浅色', css: '#f3efe9' },
@@ -327,6 +335,7 @@ function stopAudio(): void {
 
 watch(step, (value) => {
   if (value !== 4) stopAudio()
+  if (value === 5) note.value = ''
   if (value !== 2) previewOpen.value = 0
 })
 
@@ -335,6 +344,68 @@ function goStep(target: Step): void {
   else if (target === 2 && work.value) step.value = 2
   else if (target === 3 && rig.value) void goClosedEyes()
   else if (target === 4 && closed.value) step.value = 4
+  else if (target === 5 && closed.value) step.value = 5
+}
+
+// Save
+const name = ref('')
+const description = ref('')
+const greeting = ref('')
+const saving = ref(false)
+const ttsSummary = computed(() => {
+  const provider = providers.isRoleReady('tts') ? providers.roleProvider('tts') : undefined
+  if (!provider) return '还没有配置语音服务商，角色暂时不会出声。可以先保存，之后在服务商设置里配置。'
+  return `用「${provider.label}」${providers.roleVoiceValue() ? `的「${providers.roleVoiceValue()}」` : '的默认音色'}说话，之后可在编辑人设里更换。`
+})
+
+async function save(): Promise<void> {
+  const current = rig.value
+  if (!current || !work.value || !closed.value || !closedSource.value || saving.value) return
+  saving.value = true
+  try {
+    const characterName = name.value.trim() || '未命名角色'
+    const tts = providers.isRoleReady('tts') ? providers.roleProvider('tts') : undefined
+    const persona = defaultPersona(
+      { name: characterName, description: description.value, style: '', hair: '', eyes: '', outfit: '', palette: '', aspect: '1:1' },
+      {
+        ...(greeting.value.trim() ? { greeting: greeting.value.trim() } : {}),
+        voice: {
+          speed: 1,
+          visemeMode: 'approx',
+          visemeModeMigrated: true,
+          providerId: tts?.id,
+          model: tts ? providers.roleModel('tts') || undefined : undefined,
+          voiceId: tts ? providers.roleVoiceValue() || undefined : undefined,
+        },
+      },
+    )
+    const imageProvider = closedSource.value === 'generated' ? providers.roleProvider('image') : undefined
+    const [rest, restClosed, original, thumbnail] = await Promise.all([
+      canvasToPng(work.value),
+      canvasToPng(closed.value),
+      source.value && source.value !== work.value ? canvasToPng(source.value) : Promise.resolve(undefined),
+      canvasToPng(faceThumbnail(work.value, current)),
+    ])
+    const record = buildFaceRecord({
+      name: characterName,
+      rig: current,
+      persona,
+      rest,
+      restClosed,
+      source: original,
+      thumbnail,
+      closedEyes: closedSource.value,
+      imageProviderId: imageProvider?.id,
+      imageModel: imageProvider ? providers.roleModel('image') || undefined : undefined,
+    })
+    await characters.save(record)
+    ui.notify('角色已保存', 'success')
+    await router.push({ name: 'face-character', params: { id: record.id } })
+  } catch (err) {
+    note.value = `保存失败：${userMessageForError(err)}`
+  } finally {
+    saving.value = false
+  }
 }
 
 onBeforeUnmount(() => {
@@ -350,7 +421,7 @@ onBeforeUnmount(() => {
       <div>
         <p class="av-kicker">Image to avatar</p>
         <h1 class="create-title av-title">从一张图做数字人</h1>
-        <p class="create-sub">选图 → 确认五官 → 生成闭眼图 → 用音频让 TA 说话（这一版还不能保存）</p>
+        <p class="create-sub">选图 → 确认五官 → 生成闭眼图 → 用音频试说话 → 保存后就能聊天</p>
       </div>
       <RouterLink to="/" class="back-link"><ArrowLeft :size="14" /> 返回工作室</RouterLink>
     </header>
@@ -482,6 +553,40 @@ onBeforeUnmount(() => {
                 停止
               </BaseButton>
             </div>
+            <div class="row row-end">
+              <BaseButton variant="primary" @click="step = 5">
+                下一步：保存
+                <ArrowRight :size="14" />
+              </BaseButton>
+            </div>
+          </template>
+
+          <template v-else-if="step === 5">
+            <p v-if="note" class="note">{{ note }}</p>
+            <label class="form-field">
+              <span class="av-label">名字</span>
+              <input v-model="name" class="av-input" maxlength="24" placeholder="例如：小满" />
+            </label>
+            <label class="form-field">
+              <span class="av-label">一句话介绍</span>
+              <textarea
+                v-model="description"
+                class="av-textarea"
+                rows="3"
+                placeholder="TA 是谁、什么性格、怎么说话。保存后还能在「编辑人设」里细改。"
+              />
+            </label>
+            <label class="form-field">
+              <span class="av-label">开场白（可选）</span>
+              <input v-model="greeting" class="av-input" placeholder="不填就用「你好，我是……」" />
+            </label>
+            <p class="voice-line">{{ ttsSummary }}</p>
+            <div class="row row-end">
+              <BaseButton variant="primary" :loading="saving" :disabled="saving" @click="save">
+                <template #icon><Save :size="14" /></template>
+                保存并开始聊天
+              </BaseButton>
+            </div>
           </template>
         </div>
       </section>
@@ -572,7 +677,7 @@ onBeforeUnmount(() => {
 
 .stepper {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -699,6 +804,22 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+.row-end {
+  justify-content: flex-end;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.voice-line {
+  color: var(--av-muted);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .row-left {

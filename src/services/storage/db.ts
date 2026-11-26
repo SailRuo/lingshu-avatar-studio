@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
-import type { CharacterRecord } from '../../types/character'
+import type { AnyCharacterRecord } from '../../types/character'
 
 interface StoredKey {
   id: string
@@ -20,7 +20,7 @@ interface StoredModel {
 interface AvatarDB extends DBSchema {
   characters: {
     key: string
-    value: CharacterRecord
+    value: AnyCharacterRecord
     indexes: { 'by-updated': number }
   }
   keys: {

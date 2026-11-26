@@ -52,6 +52,7 @@ function tierLabel(tier: CharacterMeta['tier']): string {
   if (tier === 'full') return '完整绑定'
   if (tier === 'layered-lite') return '基础分层'
   if (tier === 'portrait-plus') return '半身动态'
+  if (tier === 'face25d') return '一图生成'
   return '单图动态'
 }
 

@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
-import type { CharacterMeta, CharacterRecord } from '../types/character'
+import type { CharacterMeta, AnyCharacterRecord } from '../types/character'
 import { characterRepo } from '../services/storage/characterRepo'
 
 export const useCharacterStore = defineStore('characters', () => {
@@ -23,11 +23,11 @@ export const useCharacterStore = defineStore('characters', () => {
     }
   }
 
-  async function get(id: string): Promise<CharacterRecord | undefined> {
+  async function get(id: string): Promise<AnyCharacterRecord | undefined> {
     return characterRepo.get(id)
   }
 
-  async function save(record: CharacterRecord) {
+  async function save(record: AnyCharacterRecord) {
     await characterRepo.save(record)
     await load()
   }

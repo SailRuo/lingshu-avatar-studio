@@ -1,4 +1,4 @@
-import type { CharacterMeta, CharacterRecord } from '../../types/character'
+import type { CharacterMeta, AnyCharacterRecord } from '../../types/character'
 import { getPlatform, isNativeRuntime } from '../platform/bridge'
 import { getDb } from './db'
 import {
@@ -26,7 +26,7 @@ function thumbnailUrl(data: Uint8Array, mime: string | null): string {
 }
 
 export const characterRepo = {
-  async save(record: CharacterRecord): Promise<void> {
+  async save(record: AnyCharacterRecord): Promise<void> {
     const database = nativeDatabase()
     if (database) {
       await database.characters.save(await toStoredCharacter(record))
@@ -36,7 +36,7 @@ export const characterRepo = {
     await db.put('characters', { ...toPlainCharacter(record), updatedAt: Date.now() })
   },
 
-  async list(): Promise<CharacterRecord[]> {
+  async list(): Promise<AnyCharacterRecord[]> {
     const db = await getDb()
     const rows = await db.getAllFromIndex('characters', 'by-updated')
     return rows.sort((a, b) => b.updatedAt - a.updatedAt)
@@ -60,7 +60,7 @@ export const characterRepo = {
     return records.map((record) => this.toMeta(record))
   },
 
-  async get(id: string): Promise<CharacterRecord | undefined> {
+  async get(id: string): Promise<AnyCharacterRecord | undefined> {
     const database = nativeDatabase()
     if (database) {
       const row = await database.characters.get(id)
@@ -81,7 +81,7 @@ export const characterRepo = {
     await db.delete('characters', id)
   },
 
-  toMeta(record: CharacterRecord): CharacterMeta {
+  toMeta(record: AnyCharacterRecord): CharacterMeta {
     return {
       id: record.id,
       name: record.name,

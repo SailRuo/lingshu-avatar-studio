@@ -1,5 +1,6 @@
 import { computeEnvelope, sampleEnvelope, type Envelope } from './envelope'
 import { MouthDrive, sampleTrack, speechTracks } from './speechDrive'
+import { openTrack } from './openTrack'
 import {
   analyzeMouthShapes,
   DEFAULT_HOP_MS,
@@ -74,6 +75,7 @@ export class SpeechPlayer {
   private shapes: MouthShape[] = []
   private driveOpen: Float32Array | null = null
   private driveVowel: Float32Array | null = null
+  private open: Float32Array | null = null
   private drive = new MouthDrive()
   private driveAt = 0
   private visemeMode: VisemeMode = 'envelope'
@@ -116,6 +118,7 @@ export class SpeechPlayer {
     const tracks = speechTracks(channel, buffer.sampleRate)
     this.driveOpen = tracks.open
     this.driveVowel = tracks.vowel
+    this.open = openTrack(channel, buffer.sampleRate)
     this.drive.reset()
     this.driveAt = 0
     const source = ctx.createBufferSource()
@@ -148,6 +151,12 @@ export class SpeechPlayer {
     const ctx = getAudioContext()
     const elapsedMs = (ctx.currentTime - this.startedAt) * 1000
     return sampleEnvelope(this.envelope, elapsedMs, 80)
+  }
+
+  /** How open the mouth is for the sound being heard, 0..1. */
+  openness(): number {
+    if (!this.source || !this.open) return 0
+    return sampleTrack(this.open, getAudioContext().currentTime - this.startedAt)
   }
 
   /** The plate for the sound being heard. Null when nothing is playing. */
@@ -195,6 +204,7 @@ export class SpeechPlayer {
     this.shapes = []
     this.driveOpen = null
     this.driveVowel = null
+    this.open = null
     this.drive.reset()
     this.ended = true
     this.stopResolve?.()

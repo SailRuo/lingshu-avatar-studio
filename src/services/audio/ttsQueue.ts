@@ -43,6 +43,12 @@ export class SpeechQueue {
     return this.mouthShape().openness
   }
 
+  /** How open the mouth is for the sound being heard, 0..1, from the sound alone. */
+  openness(): number {
+    if (this.stream.isActive) return this.stream.openness()
+    return this.player.openness()
+  }
+
   /** The plate for the syllable being heard, or null when the text is missing. */
   mouthState(): MouthStateId | null {
     if (this.stream.isActive) return this.stream.mouthState()
@@ -96,6 +102,7 @@ export class SpeechQueue {
         onAudio: (pcm, sampleRate) => this.stream.append(pcm, sampleRate),
         signal: controller.signal,
       })
+      this.stream.finish()
       // The session is done but the audio may still be queued in the graph.
       await this.stream.waitForEnd()
     } catch (err) {

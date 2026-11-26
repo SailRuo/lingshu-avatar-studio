@@ -1,13 +1,14 @@
 import { strFromU8, unzipSync } from 'fflate'
 import type {
+  AnyCharacterRecord,
   CharacterManifest,
-  CharacterRecord,
   MouthStateDef,
   MouthStateId,
 } from '../../types/character'
 import type { Persona } from '../../types/persona'
 import type { RigDocument } from '../../types/rig'
 import { newId } from '../id'
+import { faceRecordFromFiles } from '../face25d/pack'
 
 const MAX_ZIP_BYTES = 60 * 1024 * 1024
 
@@ -34,7 +35,7 @@ function validateManifest(manifest: CharacterManifest): void {
   if (!manifest.textures || typeof manifest.textures !== 'object') throw new Error('角色包缺少纹理索引。')
 }
 
-export async function importCharacterZip(file: File): Promise<CharacterRecord> {
+export async function importCharacterZip(file: File): Promise<AnyCharacterRecord> {
   if (file.size > MAX_ZIP_BYTES) throw new Error('角色包超过 60MB，已拒绝导入。')
   const bytes = new Uint8Array(await file.arrayBuffer())
   let unzipped: Record<string, Uint8Array>
@@ -47,6 +48,19 @@ export async function importCharacterZip(file: File): Promise<CharacterRecord> {
     if (!safePath(name)) throw new Error(`角色包包含不安全路径：${name}`)
   }
   if (!unzipped['manifest.json']) throw new Error('角色包缺少 manifest.json。')
+  const head = parseJson<{ formatVersion?: number }>(unzipped['manifest.json'], 'manifest.json')
+  if (head.formatVersion === 2) {
+    try {
+      return faceRecordFromFiles(unzipped, (path) => {
+        const data = unzipped[path]
+        if (!data) throw new Error(`角色包缺少 ${path}。`)
+        return parseJson(data, path)
+      })
+    } catch (err) {
+      if (err instanceof Error && err.name === 'ZodError') throw new Error('角色包的 manifest.json 内容不完整。')
+      throw err
+    }
+  }
   if (!unzipped['rig.json']) throw new Error('角色包缺少 rig.json。')
   if (!unzipped['persona.json']) throw new Error('角色包缺少 persona.json。')
 

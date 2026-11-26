@@ -1,4 +1,4 @@
-import type { CharacterRecord } from '../../types/character'
+import type { AnyCharacterRecord, CharacterRecord } from '../../types/character'
 import type {
   PlatformCharacterPayload,
   PlatformCharacterRecord,
@@ -15,14 +15,16 @@ export function blobFromBytes(data: Uint8Array, mime: string): Blob {
 }
 
 export async function toStoredCharacter(
-  record: CharacterRecord,
+  record: AnyCharacterRecord,
 ): Promise<PlatformCharacterPayload> {
   const layers = await Promise.all(
-    Object.entries(record.layers).map(async ([id, blob]) => ({
-      id,
-      mime: blob.type || 'image/png',
-      data: new Uint8Array(await blob.arrayBuffer()),
-    })),
+    Object.entries(record.layers)
+      .filter((entry): entry is [string, Blob] => Boolean(entry[1]))
+      .map(async ([id, blob]) => ({
+        id,
+        mime: blob.type || 'image/png',
+        data: new Uint8Array(await blob.arrayBuffer()),
+      })),
   )
   const thumbnail = record.thumbnail
     ? {
@@ -44,7 +46,7 @@ export async function toStoredCharacter(
   }
 }
 
-export function fromStoredCharacter(row: PlatformCharacterRecord): CharacterRecord {
+export function fromStoredCharacter(row: PlatformCharacterRecord): AnyCharacterRecord {
   const layers: Record<string, Blob> = {}
   for (const layer of row.layers) {
     layers[layer.id] = blobFromBytes(layer.data, layer.mime)
@@ -59,10 +61,10 @@ export function fromStoredCharacter(row: PlatformCharacterRecord): CharacterReco
     thumbnail: row.thumbnail ? blobFromBytes(row.thumbnail.data, row.thumbnail.mime) : undefined,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
-  }
+  } as AnyCharacterRecord
 }
 
-export function toPlainCharacter(record: CharacterRecord): CharacterRecord {
+export function toPlainCharacter(record: AnyCharacterRecord): AnyCharacterRecord {
   return {
     ...record,
     manifest: jsonClone(record.manifest),
@@ -70,7 +72,7 @@ export function toPlainCharacter(record: CharacterRecord): CharacterRecord {
     persona: jsonClone(record.persona),
     layers: { ...record.layers },
     thumbnail: record.thumbnail,
-  }
+  } as AnyCharacterRecord
 }
 
 /**
@@ -82,9 +84,10 @@ export function toPlainCharacter(record: CharacterRecord): CharacterRecord {
  * The back hair now draws in front of the head, which needs no new pixels:
  * only the stacking order in the manifest changes.
  */
-export function migrateCharacterRecord(record: CharacterRecord): CharacterRecord {
-  let next = record
-  const hairBack = record.manifest.layers.hairBack
+export function migrateCharacterRecord(record: AnyCharacterRecord): AnyCharacterRecord {
+  if (record.manifest.formatVersion !== 1) return record
+  let next = record as CharacterRecord
+  const hairBack = next.manifest.layers.hairBack
   if (hairBack && hairBack.z < 26) {
     next = {
       ...next,

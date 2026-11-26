@@ -1,5 +1,6 @@
 import { ensureAudioUnlocked, getAudioContext } from './player'
 import { MouthDrive, sampleTrack, speechTracks } from './speechDrive'
+import { StreamingOpenTrack } from './openTrack'
 import {
   analyzeMouthShapes,
   createRunningLoudness,
@@ -16,7 +17,7 @@ import type { MouthStateId } from '../../types/character'
 /** Output latency between the audio graph and the speaker, in milliseconds. */
 const OUTPUT_LEAD_MS = 80
 /** First chunk is scheduled a moment ahead so the graph is already running. */
-const PREBUFFER_SECONDS = 0.06
+const PREBUFFER_SECONDS = 0.1
 
 /**
  * Plays a PCM stream and keeps a mouth-shape timeline in sync with it.
@@ -39,7 +40,9 @@ export class PcmStreamPlayer {
   private loudness = createRunningLoudness()
   private visemeMode: VisemeMode = 'envelope'
   private speechText = ''
-  private recorded = new Float32Array(0)
+  private chunks: Float32Array[] = []
+  private tracksStale = false
+  private open: StreamingOpenTrack | null = null
   private driveOpen: Float32Array | null = null
   private driveVowel: Float32Array | null = null
   private drive = new MouthDrive()
@@ -76,7 +79,9 @@ export class PcmStreamPlayer {
     this.loudness = createRunningLoudness()
     this.visemeMode = options.visemeMode ?? 'envelope'
     this.speechText = options.text?.trim() ?? ''
-    this.recorded = new Float32Array(0)
+    this.chunks = []
+    this.tracksStale = false
+    this.open = null
     this.driveOpen = null
     this.driveVowel = null
     this.drive.reset()
@@ -115,14 +120,39 @@ export class PcmStreamPlayer {
     this.nextTime += buffer.duration
 
     this.analyze(samples)
-    const merged = new Float32Array(this.recorded.length + samples.length)
-    merged.set(this.recorded, 0)
-    merged.set(samples, this.recorded.length)
-    this.recorded = merged
-    const tracks = speechTracks(this.recorded, this.sampleRate)
+    if (!this.open) this.open = new StreamingOpenTrack(this.sampleRate)
+    this.open.push(samples)
+    this.chunks.push(samples)
+    this.tracksStale = true
+    this.armEndTimer()
+  }
+
+  /** The stream is complete; the mouth closes on the last syllable instead of holding it. */
+  finish(): void {
+    this.open?.finish()
+  }
+
+  /** Recomputed only when a plate is asked for, since it costs the whole stream each time. */
+  private refreshTracks(): void {
+    if (!this.tracksStale) return
+    this.tracksStale = false
+    const total = this.chunks.reduce((n, chunk) => n + chunk.length, 0)
+    const recorded = new Float32Array(total)
+    let at = 0
+    for (const chunk of this.chunks) {
+      recorded.set(chunk, at)
+      at += chunk.length
+    }
+    const tracks = speechTracks(recorded, this.sampleRate)
     this.driveOpen = tracks.open
     this.driveVowel = tracks.vowel
-    this.armEndTimer()
+  }
+
+  /** How open the mouth is for the sound being heard, 0..1. */
+  openness(): number {
+    if (!this.started || this.stopped || !this.open) return 0
+    const ctx = this.ctx ?? getAudioContext()
+    return this.open.at(ctx.currentTime - this.startTime - OUTPUT_LEAD_MS / 1000)
   }
 
   private analyze(samples: Float32Array): void {
@@ -147,6 +177,7 @@ export class PcmStreamPlayer {
 
   /** The plate for the sound being heard. Null when nothing is playing. */
   mouthState(): MouthStateId | null {
+    this.refreshTracks()
     if (!this.started || this.stopped || !this.driveOpen || !this.driveVowel) return null
     const ctx = this.ctx ?? getAudioContext()
     const elapsed = (ctx.currentTime - this.startTime) - OUTPUT_LEAD_MS / 1000
@@ -235,7 +266,9 @@ export class PcmStreamPlayer {
     this.smoother.reset()
     this.shapes = []
     this.analysisBuffer = new Float32Array(0)
-    this.recorded = new Float32Array(0)
+    this.chunks = []
+    this.tracksStale = false
+    this.open = null
     this.driveOpen = null
     this.driveVowel = null
     this.drive.reset()

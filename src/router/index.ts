@@ -3,6 +3,7 @@ import HomeView from '../views/HomeView.vue'
 import CreateView from '../views/CreateView.vue'
 import CreateFromImageView from '../views/CreateFromImageView.vue'
 import CharacterView from '../views/CharacterView.vue'
+import FaceCharacterView from '../views/FaceCharacterView.vue'
 import CharacterEditView from '../views/CharacterEditView.vue'
 import SettingsProvidersView from '../views/SettingsProvidersView.vue'
 import SettingsProviderCreateView from '../views/SettingsProviderCreateView.vue'
@@ -18,6 +19,7 @@ const router = createRouter({
     { path: '/create/image', name: 'create-image', component: CreateFromImageView },
     { path: '/demo/record', name: 'demo-record', component: DemoRecordView },
     { path: '/character/:id', name: 'character', component: CharacterView },
+    { path: '/face/:id', name: 'face-character', component: FaceCharacterView },
     { path: '/character/:id/edit', name: 'character-edit', component: CharacterEditView },
     { path: '/settings/providers', name: 'providers', component: SettingsProvidersView },
     { path: '/settings/providers/new', name: 'provider-new', component: SettingsProviderCreateView },

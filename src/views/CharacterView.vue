@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   ArrowDown,
   ArrowLeft,
@@ -23,7 +23,7 @@ import {
   Wind,
   Zap,
 } from 'lucide-vue-next'
-import type { CharacterRecord, MouthStateId } from '../types/character'
+import { isFaceRecord, type CharacterRecord, type MouthStateId } from '../types/character'
 import { useCharacterStore } from '../stores/useCharacterStore'
 import { useProviderStore } from '../stores/useProviderStore'
 import { useUiStore } from '../stores/useUiStore'
@@ -49,6 +49,7 @@ import BaseButton from '../components/ui/BaseButton.vue'
 import Modal from '../components/ui/Modal.vue'
 
 const route = useRoute()
+const router = useRouter()
 const characters = useCharacterStore()
 const providers = useProviderStore()
 const ui = useUiStore()
@@ -156,6 +157,10 @@ async function loadCharacter() {
     const found = await characters.get(id)
     if (!found) {
       notFound.value = true
+      return
+    }
+    if (isFaceRecord(found)) {
+      await router.replace({ name: 'face-character', params: { id } })
       return
     }
     record.value = found

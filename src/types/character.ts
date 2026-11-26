@@ -1,5 +1,6 @@
 import type { Persona } from './persona'
 import type { RigDocument } from './rig'
+import type { FaceRig } from '../services/face25d/types'
 
 export interface Point {
   x: number
@@ -134,10 +135,65 @@ export interface CharacterRecord {
   updatedAt: number
 }
 
+export type ClosedEyesSource = 'generated' | 'procedural' | 'uploaded' | 'sample'
+
+/**
+ * A character made from one picture: the picture, the same picture with the
+ * eyes closed, and where the face is in it. Everything else is drawn at runtime.
+ */
+export interface FaceManifest {
+  format: 'lingshu-avatar'
+  formatVersion: 2
+  kind: 'face25d'
+  tier: 'face25d'
+  id: string
+  name: string
+  createdAt: number
+  updatedAt: number
+  face: FaceRig
+  provenance: {
+    closedEyes: ClosedEyesSource
+    imageProviderId?: string
+    imageModel?: string
+    /** Bumped when the derivation changes, so older characters can offer a redo. */
+    pipelineVersion: string
+  }
+  files: {
+    rest: string
+    restClosed: string
+    source?: string
+    persona: string
+    thumbnail?: string
+  }
+}
+
+/** Layer keys of a face character's pictures. */
+export type FaceLayerId = 'rest' | 'restClosed' | 'source'
+
+export interface FaceCharacterRecord {
+  id: string
+  name: string
+  manifest: FaceManifest
+  /** Unused; kept so the stored row has the same columns as a layered character. */
+  rig: Record<string, never>
+  persona: Persona
+  layers: Partial<Record<FaceLayerId, Blob>>
+  thumbnail?: Blob
+  createdAt: number
+  updatedAt: number
+}
+
+export type AnyCharacterRecord = CharacterRecord | FaceCharacterRecord
+export type AnyCharacterTier = CharacterTier | 'face25d'
+
+export function isFaceRecord(record: AnyCharacterRecord): record is FaceCharacterRecord {
+  return record.manifest.formatVersion === 2
+}
+
 export interface CharacterMeta {
   id: string
   name: string
-  tier: CharacterTier
+  tier: AnyCharacterTier
   thumbnailUrl?: string
   updatedAt: number
 }
