@@ -29,6 +29,7 @@ import { autoMouthColors } from '../services/face25d/derive/colors'
 import { emptyMembership, weightsFromMembership, type HairMembership } from '../services/face25d/derive/hairWeights'
 import { parseRgb } from '../services/face25d/pixels'
 import type { FaceRig, MouthColors } from '../services/face25d/types'
+import type { ExpressionId } from '../services/face25d/runtime/expressions'
 
 type Step = 1 | 2 | 3 | 4 | 5
 type ClosedSource = 'generated' | 'procedural' | 'uploaded' | 'sample'
@@ -271,6 +272,13 @@ function clearHair(): void {
 
 function shake(): void {
   stage.value?.runtime?.shake()
+}
+
+const previewExpression = ref<ExpressionId>('neutral')
+
+function toggleExpression(id: ExpressionId): void {
+  previewExpression.value = previewExpression.value === id ? 'neutral' : id
+  stage.value?.runtime?.setExpression(previewExpression.value)
 }
 
 let lookTimer = 0
@@ -770,6 +778,20 @@ onBeforeUnmount(() => {
         <div v-if="rig" class="preview-actions">
           <BaseButton size="sm" variant="ghost" @click="lookCorners">看四角</BaseButton>
           <BaseButton size="sm" variant="ghost" @click="shake">晃一下</BaseButton>
+          <BaseButton
+            size="sm"
+            :variant="previewExpression === 'smile' ? 'secondary' : 'ghost'"
+            @click="toggleExpression('smile')"
+          >
+            微笑
+          </BaseButton>
+          <BaseButton
+            size="sm"
+            :variant="previewExpression === 'shy' ? 'secondary' : 'ghost'"
+            @click="toggleExpression('shy')"
+          >
+            害羞
+          </BaseButton>
         </div>
         <p v-if="rig" class="preview-hint">点「看四角」或把鼠标移到窗口各处，看瞳孔是否始终在眼眶里、边缘没有白边。</p>
       </aside>

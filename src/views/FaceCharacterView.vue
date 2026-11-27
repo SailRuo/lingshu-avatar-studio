@@ -7,6 +7,7 @@ import { useCharacterStore } from '../stores/useCharacterStore'
 import { useProviderStore } from '../stores/useProviderStore'
 import { useUiStore } from '../stores/useUiStore'
 import { stripForSpeech } from '../services/chat/persona'
+import type { ExpressionId } from '../services/face25d/runtime/expressions'
 import { pickReferenceId, synthesizeSpeech } from '../services/providers/tts'
 import { fishLiveSupported, speakFishLive } from '../services/providers/fishLive'
 import { userMessageForError } from '../services/providers/http'
@@ -78,10 +79,25 @@ async function loadCharacter() {
   }
 }
 
+const EXPRESSIONS: Array<{ id: ExpressionId; label: string }> = [
+  { id: 'neutral', label: '平静' },
+  { id: 'smile', label: '微笑' },
+  { id: 'shy', label: '害羞' },
+]
+const expression = ref<ExpressionId>('neutral')
+
+function setExpression(id: ExpressionId) {
+  expression.value = id
+  stage.value?.runtime?.setExpression(id)
+}
+
 // The runtime asks for the mouth every frame; between utterances the queue reports 0.
 watch(
   () => stage.value?.runtime,
-  (runtime) => runtime?.setMouthSource(() => speech.openness()),
+  (runtime) => {
+    runtime?.setMouthSource(() => speech.openness())
+    runtime?.setExpression(expression.value)
+  },
 )
 
 function stopSpeech() {
@@ -233,6 +249,17 @@ onBeforeUnmount(stopSpeech)
           </button>
           <button type="button" class="stage-control" @click="trySample">
             <Music :size="14" /> 试音
+          </button>
+          <span class="stage-divider" />
+          <button
+            v-for="item in EXPRESSIONS"
+            :key="item.id"
+            type="button"
+            class="stage-control"
+            :class="{ 'is-on': expression === item.id }"
+            @click="setExpression(item.id)"
+          >
+            {{ item.label }}
           </button>
         </div>
         <span v-if="speaking" class="speaking-badge"><span class="live-dot" /> 正在说话</span>
@@ -439,6 +466,17 @@ onBeforeUnmount(stopSpeech)
 .stage-control:hover {
   color: var(--av-text);
   background: rgba(255, 255, 255, 0.06);
+}
+
+.stage-control.is-on {
+  color: var(--av-text);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.stage-divider {
+  width: 1px;
+  height: 14px;
+  background: var(--av-border-strong);
 }
 
 .speaking-badge {

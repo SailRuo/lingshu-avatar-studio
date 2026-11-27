@@ -1,4 +1,4 @@
-import { coverage, insidePolygon, smooth } from '../math'
+import { clamp, coverage, insidePolygon, smooth } from '../math'
 import type { Ellipse, EyeShape, Pixels } from '../types'
 
 /**
@@ -18,6 +18,10 @@ export interface EyeLayers {
   white: Float32Array
   /** Iris, premultiplied RGBA. */
   irisPx: Float32Array
+  /** Per column: top and bottom row of the opening (-1 when empty), and the upper lash colour, RGB. */
+  lidTop: Int16Array
+  lidBottom: Int16Array
+  lash: Float32Array
 }
 
 function irisDistance(iris: Ellipse, x: number, y: number): number {
@@ -137,13 +141,35 @@ export function buildEyeLayers(src: Pixels, shape: EyeShape, reach: { x: number;
       irisPx[k * 4 + 3] = a
     }
   }
-  return { x0, y0, w, h, open, white, irisPx }
+  const lidTop = new Int16Array(w).fill(-1)
+  const lidBottom = new Int16Array(w).fill(-1)
+  const lash = new Float32Array(w * 3)
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) {
+      if (open[y * w + x] < 0.5) continue
+      if (lidTop[x] < 0) lidTop[x] = y
+      lidBottom[x] = y
+    }
+    if (lidTop[x] < 0) continue
+    let best = Infinity
+    for (let y = Math.max(0, lidTop[x] - 4); y <= lidTop[x]; y++) {
+      const k = (y * w + x) * 4
+      const sum = orig[k] + orig[k + 1] + orig[k + 2]
+      if (sum >= best) continue
+      best = sum
+      for (let ch = 0; ch < 3; ch++) lash[x * 3 + ch] = orig[k + ch]
+    }
+  }
+  return { x0, y0, w, h, open, white, irisPx, lidTop, lidBottom, lash }
 }
 
-/** Paints the eye with the iris moved by (dx, dy) into `region`, which covers exactly the eye box. */
-export function placeEye(region: Pixels, eye: EyeLayers, dx: number, dy: number): void {
+/**
+ * Paints the eye with the iris moved by (dx, dy) into `region`, which covers exactly the eye box.
+ * `drop` (0..1) brings the upper lid down that share of the eye height, in the lash colour.
+ */
+export function placeEye(region: Pixels, eye: EyeLayers, dx: number, dy: number, drop = 0): void {
   const data = region.data
-  const { w, h, open, white, irisPx } = eye
+  const { w, h, open, white, irisPx, lidTop, lidBottom, lash } = eye
   const fetch = (x: number, y: number, ch: number) =>
     x < 0 || y < 0 || x >= w || y >= h ? 0 : irisPx[(y * w + x) * 4 + ch]
   const iris = [0, 0, 0, 0]
@@ -163,8 +189,10 @@ export function placeEye(region: Pixels, eye: EyeLayers, dx: number, dy: number)
         const bot = fetch(xa, ya + 1, ch) * (1 - fx) + fetch(xa + 1, ya + 1, ch) * fx
         iris[ch] = top * (1 - fy) + bot * fy
       }
+      const lid = drop > 0 && lidTop[x] >= 0 ? clamp(lidTop[x] + drop * (lidBottom[x] - lidTop[x]) - y, 0, 1) : 0
       for (let ch = 0; ch < 3; ch++) {
-        const eyePx = white[k * 3 + ch] * (1 - iris[3]) + iris[ch]
+        let eyePx = white[k * 3 + ch] * (1 - iris[3]) + iris[ch]
+        eyePx = eyePx * (1 - lid) + lash[x * 3 + ch] * lid
         data[k * 4 + ch] = data[k * 4 + ch] * (1 - o) + eyePx * o
       }
     }

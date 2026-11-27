@@ -33,6 +33,7 @@ export class MotionState {
   private lookY = 0
   private lookAimX = 0
   private lookAimY = 0
+  private shy = 0
 
   constructor(seed = 12345) {
     this.random = makeRandom(seed)
@@ -46,6 +47,11 @@ export class MotionState {
 
   blinkNow(): void {
     this.blinkUntil = this.t + 0.13
+  }
+
+  /** Shyness 0..1: the gaze drops and turns aside, the head tilts, blinks come sooner, nods shrink. */
+  setShy(value: number): void {
+    this.shy = clamp(value, 0, 1)
   }
 
   /** A quick turn of the head, so the hair swings and its weights can be judged. */
@@ -69,18 +75,22 @@ export class MotionState {
     this.t += dt
     const t = this.t
     const follow = Math.min(1, dt * 14)
-    this.lookX += (this.lookAimX - this.lookX) * follow
-    this.lookY += (this.lookAimY - this.lookY) * follow
+    const { shy } = this
+    const aimX = clamp(this.lookAimX * (1 - 0.5 * shy) - 0.45 * shy, -1, 1)
+    const aimY = clamp(this.lookAimY * (1 - 0.5 * shy) - 0.7 * shy, -1, 1)
+    this.lookX += (aimX - this.lookX) * follow
+    this.lookY += (aimY - this.lookY) * follow
     if (t > this.nextBlink) {
       this.blinkUntil = t + 0.13
-      this.nextBlink += 2.8 + this.random() * 0.9
+      this.nextBlink += (2.8 + this.random() * 0.9) * (1 - 0.3 * shy)
     }
     const eyesClosed = t < this.blinkUntil
     const br = this.breathOf(dt)
     const talk = this.talkOf(open, dt, t)
-    const tx = clamp(fbm(t * 0.17, 2) * 6 + talk.angleX, -8, 8)
-    const ty = clamp(fbm(t * 0.13, 3) * 3 + talk.angleY, -9, 6)
-    const tz = clamp(fbm(t * 0.11, 4) * 5 + talk.angleZ, -6, 6)
+    const calm = 1 - 0.5 * shy
+    const tx = clamp(fbm(t * 0.17, 2) * 6 + talk.angleX * calm, -8, 8)
+    const ty = clamp(fbm(t * 0.13, 3) * 3 + talk.angleY * calm, -9, 6)
+    const tz = clamp(fbm(t * 0.11, 4) * 5 + talk.angleZ * calm + 4 * shy, -6, 8)
     const { head } = this
     spring(head.x, tx, 55, 0.72, dt)
     spring(head.y, ty, 55, 0.72, dt)

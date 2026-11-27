@@ -2,6 +2,17 @@ import type { FaceRig } from '../types'
 import { createBodyMesh, deform, REST_POSE, type BodyMesh, type Pose } from './bodyMesh'
 import { browBox, warpBrow, type Box } from './brows'
 import { buildEyeLayers, placeEye, type EyeLayers } from './eyes'
+import {
+  blushSpots,
+  cornerLift,
+  drawBlush,
+  drawSmileLine,
+  ExpressionState,
+  lidDrop,
+  type BlushSpot,
+  type ExpressionId,
+  type ExpressionWeights,
+} from './expressions'
 import { MotionState } from './motion'
 import { drawMouth, wipeMouth } from './mouth'
 import { MeshRenderer } from './renderer'
@@ -25,6 +36,8 @@ export interface FaceRuntime {
   setMouthOpen(value: number): void
   /** Polled once a frame, e.g. from the audio clock. */
   setMouthSource(source: (() => number) | null): void
+  /** Eases to the expression over about a quarter second; works while talking. */
+  setExpression(id: ExpressionId, weight?: number): void
   /** Turn the head quickly once, to see the hair swing. */
   shake(): void
   /** Call when an utterance starts. */
@@ -57,6 +70,7 @@ interface Built {
   plates: Record<'rest' | 'restClosed' | 'wiped' | 'wipedClosed', HTMLCanvasElement>
   eyes: EyeLayers[]
   brows: Box[]
+  blush: BlushSpot[]
   scratch: HTMLCanvasElement
   paint: CanvasRenderingContext2D
 }
@@ -92,6 +106,7 @@ function build(rig: FaceRig, images: FaceImages): Built {
     plates,
     eyes,
     brows: rig.brows.map((b) => browBox(b, width, height)),
+    blush: blushSpots(rig, restPixels),
     scratch,
     paint: context(scratch),
   }
@@ -105,6 +120,7 @@ export function createFaceRuntime(
 ): FaceRuntime {
   const renderer = new MeshRenderer(canvas)
   const motion = new MotionState(options.seed)
+  const expression = new ExpressionState()
   let built = build(rig, images)
   let currentImages = images
   renderer.setMesh(built.mesh)
@@ -115,16 +131,26 @@ export function createFaceRuntime(
   let raf = 0
   let prev = performance.now()
 
-  function composite(closed: boolean, open: number, lookX: number, lookY: number): void {
+  function composite(closed: boolean, open: number, lookX: number, lookY: number, mood: ExpressionWeights): void {
     const { rig, plates, paint, eyes, brows } = built
-    const key = `${closed}|${open.toFixed(3)}|${lookX.toFixed(3)}|${lookY.toFixed(3)}`
+    const key = [closed, open, lookX, lookY, mood.smile, mood.shy].map((v) => (typeof v === 'number' ? v.toFixed(3) : v)).join('|')
     if (key === lastKey) return
     lastKey = key
     const talking = open > rig.mouth.shut
+    const lift = cornerLift(rig.mouth)
     paint.clearRect(0, 0, rig.width, rig.height)
     const plate = talking ? (closed ? plates.wipedClosed : plates.wiped) : closed ? plates.restClosed : plates.rest
     paint.drawImage(plate, 0, 0)
-    if (talking) drawMouth(paint, rig.mouth, Math.min(1, (open - rig.mouth.shut) / (1 - rig.mouth.shut)))
+    if (talking) {
+      drawMouth(paint, rig.mouth, Math.min(1, (open - rig.mouth.shut) / (1 - rig.mouth.shut)), mood.smile, lift)
+    } else if (mood.smile > 0) {
+      // The picture's own mouth fades out under the drawn smile instead of popping.
+      paint.save()
+      paint.globalAlpha = Math.min(1, mood.smile * 2.5)
+      paint.drawImage(closed ? plates.wipedClosed : plates.wiped, 0, 0)
+      drawSmileLine(paint, rig.mouth, mood.smile)
+      paint.restore()
+    }
     if (!closed) {
       const gy = -Math.hypot(lookX, lookY) * 2.4 * (rig.body.faceScale / 230)
       rig.brows.forEach((brow, i) => {
@@ -136,12 +162,14 @@ export function createFaceRuntime(
       })
       const dx = lookX * rig.eyeReach.x
       const dy = -lookY * rig.eyeReach.y
+      const drop = lidDrop(mood)
       for (const eye of eyes) {
         const region = paint.getImageData(eye.x0, eye.y0, eye.w, eye.h)
-        placeEye(region, eye, dx, dy)
+        placeEye(region, eye, dx, dy, drop)
         paint.putImageData(region, eye.x0, eye.y0)
       }
     }
+    drawBlush(paint, built.blush, mood.shy)
     renderer.upload(built.scratch)
   }
 
@@ -149,13 +177,15 @@ export function createFaceRuntime(
     const dt = (now - prev) / 1000
     prev = now
     renderer.resize()
+    const mood = expression.step(dt)
+    motion.setShy(mood.shy)
     if (frozen) {
-      composite(false, 0, frozen.lookX, frozen.lookY)
+      composite(false, 0, frozen.lookX, frozen.lookY, mood)
       deform(built.mesh, built.rig.body, frozen, built.positions)
     } else {
       const open = mouthSource ? mouthSource() : mouthOpen
       const { pose, eyesClosed } = motion.step(dt, open)
-      composite(eyesClosed, open, pose.lookX, pose.lookY)
+      composite(eyesClosed, open, pose.lookX, pose.lookY, mood)
       deform(built.mesh, built.rig.body, pose, built.positions)
     }
     renderer.draw(built.positions)
@@ -189,6 +219,7 @@ export function createFaceRuntime(
     },
     resetTalk: () => motion.resetTalk(),
     blink: () => motion.blinkNow(),
+    setExpression: (id, weight) => expression.set(id, weight),
     shake: () => motion.shake(),
     freeze: (pose) => {
       frozen = pose ? { ...REST_POSE, ...pose } : null

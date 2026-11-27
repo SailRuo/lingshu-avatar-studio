@@ -25,20 +25,31 @@ export function wipeMouth(image: Pixels, mouth: MouthSpec): void {
   }
 }
 
-/** The open mouth, as wide and as deep as `open` (0..1), drawn between the two corners. */
-export function drawMouth(g: CanvasRenderingContext2D, mouth: MouthSpec, open: number): void {
+/**
+ * The open mouth, as wide and as deep as `open` (0..1), drawn between the two corners.
+ * `smile` (0..1) raises the corners `cornerLift` pixels, flattens the upper lip and rounds the lower.
+ */
+export function drawMouth(
+  g: CanvasRenderingContext2D,
+  mouth: MouthSpec,
+  open: number,
+  smile = 0,
+  cornerLift = 0,
+): void {
   const { left, right, range, colors } = mouth
   const mix = ([a, b]: [number, number]) => a + (b - a) * open
   const w = Math.min(mix(range.w), Math.hypot(right.x - left.x, right.y - left.y) / 2 + 2)
   const h = mix(range.h)
   const lift = mix(range.lift)
+  const up = cornerLift * smile
+  const round = 0.78 + 0.14 * smile
   g.save()
   g.translate((left.x + right.x) / 2, (left.y + right.y) / 2)
   g.rotate(Math.atan2(right.y - left.y, right.x - left.x))
   const path = new Path2D()
-  path.moveTo(-w, 0)
-  path.quadraticCurveTo(0, -lift * 2, w, 0)
-  path.bezierCurveTo(w * 0.78, h * 1.33, -w * 0.78, h * 1.33, -w, 0)
+  path.moveTo(-w, -up)
+  path.quadraticCurveTo(0, -lift * 2 * (1 - 0.5 * smile), w, -up)
+  path.bezierCurveTo(w * round, h * 1.33, -w * round, h * 1.33, -w, -up)
   path.closePath()
   const fill = g.createLinearGradient(0, -lift, 0, h)
   fill.addColorStop(0, colors.deep)
@@ -53,7 +64,7 @@ export function drawMouth(g: CanvasRenderingContext2D, mouth: MouthSpec, open: n
     g.ellipse(0, h * 0.88, w * 0.62, h * 0.32, 0, 0, Math.PI * 2)
     g.fill()
     g.fillStyle = colors.teeth
-    g.fillRect(-w, -lift - 2, w * 2, (h + lift) * 0.16 + 2)
+    g.fillRect(-w, -lift - up - 2, w * 2, (h + lift) * 0.16 + 2)
   }
   g.restore()
   g.strokeStyle = colors.line
