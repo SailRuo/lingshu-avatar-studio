@@ -48,6 +48,12 @@ export class MotionState {
     this.blinkUntil = this.t + 0.13
   }
 
+  /** A quick turn of the head, so the hair swings and its weights can be judged. */
+  shake(): void {
+    this.head.x.v += 90
+    this.hairV -= 110
+  }
+
   /** Call when a new utterance starts, so the first syllable nods. */
   resetTalk(): void {
     this.act = 0

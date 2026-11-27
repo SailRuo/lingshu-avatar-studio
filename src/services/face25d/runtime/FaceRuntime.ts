@@ -25,6 +25,8 @@ export interface FaceRuntime {
   setMouthOpen(value: number): void
   /** Polled once a frame, e.g. from the audio clock. */
   setMouthSource(source: (() => number) | null): void
+  /** Turn the head quickly once, to see the hair swing. */
+  shake(): void
   /** Call when an utterance starts. */
   resetTalk(): void
   blink(): void
@@ -187,6 +189,7 @@ export function createFaceRuntime(
     },
     resetTalk: () => motion.resetTalk(),
     blink: () => motion.blinkNow(),
+    shake: () => motion.shake(),
     freeze: (pose) => {
       frozen = pose ? { ...REST_POSE, ...pose } : null
     },

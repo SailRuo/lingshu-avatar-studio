@@ -10,9 +10,13 @@ const props = defineProps<{
   height: number
   /** Null starts the guided clicks. */
   modelValue: FaceShapes | null
+  /** Applied once to the shapes the ten clicks make. */
+  refine?: (shapes: FaceShapes) => FaceShapes
+  /** The head-body line; shown and draggable when set. */
+  neckY?: number
 }>()
 
-const emit = defineEmits<{ 'update:modelValue': [value: FaceShapes] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: FaceShapes]; 'update:neckY': [value: number] }>()
 
 const CLICK_STEPS = [
   '画面左边那只眼：左眼角',
@@ -36,6 +40,7 @@ type Target =
   | { kind: 'iris'; eye: number; part: 'center' | 'rx' | 'ry' }
   | { kind: 'mouth'; side: 'left' | 'right' }
   | { kind: 'brow'; index: number }
+  | { kind: 'neck' }
 const dragging = ref<Target | null>(null)
 
 const clicking = computed(() => !props.modelValue)
@@ -53,6 +58,7 @@ const viewBox = computed(() => {
     pts.push({ x: eye.iris.cx + eye.iris.rx, y: eye.iris.cy + eye.iris.ry })
   }
   for (const b of brows.value ?? []) pts.push({ x: b.cx - b.rx, y: b.cy - b.ry })
+  if (props.neckY !== undefined) pts.push({ x: shapes.mouth.left.x, y: props.neckY + 10 })
   const xs = pts.map((p) => p.x)
   const ys = pts.map((p) => p.y)
   let w = Math.max(...xs) - Math.min(...xs)
@@ -91,7 +97,8 @@ function onCanvasDown(event: PointerEvent): void {
   if (clicks.value.length < CLICK_STEPS.length) return
   const c = clicks.value
   const eye = (i: number): EyeClicks => ({ outer: c[i], inner: c[i + 1], top: c[i + 2], bottom: c[i + 3] })
-  emit('update:modelValue', shapesFromClicks(eye(0), eye(4), [c[8], c[9]]))
+  const shapes = shapesFromClicks(eye(0), eye(4), [c[8], c[9]])
+  emit('update:modelValue', props.refine ? props.refine(shapes) : shapes)
   clicks.value = []
 }
 
@@ -110,6 +117,10 @@ function onMove(event: PointerEvent): void {
   const shapes = props.modelValue
   if (!target || !shapes) return
   const p = toImage(event)
+  if (target.kind === 'neck') {
+    emit('update:neckY', Math.round(p.y))
+    return
+  }
   const next: FaceShapes = {
     eyes: shapes.eyes.map((e) => ({ opening: e.opening.map((q) => ({ ...q })), iris: { ...e.iris } })) as FaceShapes['eyes'],
     brows: (shapes.brows ?? defaultBrows(shapes.eyes)).map((b) => ({ ...b })) as [Ellipse, Ellipse],
@@ -152,7 +163,7 @@ defineExpose({ undoClick, clicks })
         请点：{{ clickPrompt }}
       </p>
       <p v-else class="editor-prompt">
-        拖动绿色点贴住眼眶内沿，紫色椭圆套住瞳孔，橙色点放在嘴角，蓝色椭圆放在眉毛上。
+        拖动绿色点贴住眼眶内沿，紫色椭圆套住瞳孔，橙色点放在嘴角，蓝色椭圆放在眉毛上；虚线是头身分界，放在下巴下方。
       </p>
       <div class="editor-actions">
         <button v-if="clicking && clicks.length" type="button" class="editor-link" @click="undoClick">撤销一步</button>
@@ -247,12 +258,43 @@ defineExpose({ undoClick, clicks })
           class="handle handle-mouth"
           @pointerdown="startDrag({ kind: 'mouth', side }, $event)"
         />
+        <g v-if="neckY !== undefined" class="neck" @pointerdown="startDrag({ kind: 'neck' }, $event)">
+          <line :x1="viewBox.x" :x2="viewBox.x + viewBox.w" :y1="neckY" :y2="neckY" class="shape-neck" />
+          <line
+            :x1="viewBox.x"
+            :x2="viewBox.x + viewBox.w"
+            :y1="neckY"
+            :y2="neckY"
+            :stroke-width="handle * 2.5"
+            class="neck-grab"
+          />
+          <text :x="viewBox.x + handle * 2" :y="neckY - handle * 1.2" :font-size="handle * 3.2" class="neck-label">
+            头身分界（拖动）
+          </text>
+        </g>
       </g>
     </svg>
   </div>
 </template>
 
 <style scoped>
+.shape-neck {
+  stroke: #f5c451;
+  stroke-dasharray: 6 4;
+  vector-effect: non-scaling-stroke;
+  stroke-width: 1.5;
+}
+
+.neck-grab {
+  stroke: transparent;
+  cursor: ns-resize;
+}
+
+.neck-label {
+  fill: #f5c451;
+  pointer-events: none;
+}
+
 .landmark-editor {
   display: flex;
   flex-direction: column;

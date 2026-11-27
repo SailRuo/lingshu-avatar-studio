@@ -5,6 +5,7 @@ import { ArrowLeft, ArrowRight, Check, ImageUp, LoaderCircle, Music, Play, Rotat
 import BaseButton from '../components/ui/BaseButton.vue'
 import FaceStage from '../components/stage/FaceStage.vue'
 import LandmarkEditor from '../components/create/LandmarkEditor.vue'
+import HairBrush from '../components/create/HairBrush.vue'
 import { useProviderStore } from '../stores/useProviderStore'
 import { useCharacterStore } from '../stores/useCharacterStore'
 import { useUiStore } from '../stores/useUiStore'
@@ -14,12 +15,24 @@ import { userMessageForError } from '../services/providers/http'
 import { openTrack, sampleTrack } from '../services/audio/openTrack'
 import { detectFaceShapes } from '../services/face25d/detect/mediapipe'
 import { closedEyesFromUpload, generateClosedEyes, proceduralClosedEyes } from '../services/face25d/closedEyes'
-import { applyForeground, findForeground, hairWeightsFor, hasTransparency, loadWorkImage } from '../services/face25d/prepare'
-import { deriveRig, parseFaceRig, sampleMouthLine, type FaceShapes } from '../services/face25d/rig'
-import type { FaceRig } from '../services/face25d/types'
+import {
+  applyForeground,
+  findForeground,
+  findHair,
+  foregroundBottom,
+  hasTransparency,
+  loadWorkImage,
+} from '../services/face25d/prepare'
+import { deriveRig, parseFaceRig, type FaceShapes } from '../services/face25d/rig'
+import { refineClickedShapes } from '../services/face25d/detect/animeFit'
+import { autoMouthColors } from '../services/face25d/derive/colors'
+import { emptyMembership, weightsFromMembership, type HairMembership } from '../services/face25d/derive/hairWeights'
+import { parseRgb } from '../services/face25d/pixels'
+import type { FaceRig, MouthColors } from '../services/face25d/types'
 
 type Step = 1 | 2 | 3 | 4 | 5
 type ClosedSource = 'generated' | 'procedural' | 'uploaded' | 'sample'
+type EditTab = 'face' | 'hair' | 'colors'
 
 const providers = useProviderStore()
 const characters = useCharacterStore()
@@ -51,7 +64,14 @@ const workUrl = ref('')
 const workPixels = shallowRef<ImageData | null>(null)
 const shapes = ref<FaceShapes | null>(null)
 const tunedRig = shallowRef<FaceRig | null>(null)
-const hairWeights = shallowRef<number[] | undefined>(undefined)
+const editTab = ref<EditTab>('face')
+/** The face landmarker recognised a real face, so this is a photo rather than a drawing. */
+const isPhoto = ref(false)
+const neckY = ref<number | null>(null)
+const bottomY = ref<number | null>(null)
+const hairMember = shallowRef<HairMembership | null>(null)
+const hairNote = ref('')
+const colorOverrides = ref<Partial<MouthColors>>({})
 
 const closed = shallowRef<HTMLCanvasElement | null>(null)
 const closedSource = ref<ClosedSource | null>(null)
@@ -66,14 +86,37 @@ const closedInput = ref<HTMLInputElement | null>(null)
 const audioInput = ref<HTMLInputElement | null>(null)
 let abort: AbortController | null = null
 
-const rig = computed<FaceRig | null>(() => {
+const COLOR_LABELS: Array<{ key: keyof MouthColors; label: string }> = [
+  { key: 'line', label: '嘴线' },
+  { key: 'deep', label: '口腔深处' },
+  { key: 'inner', label: '口腔' },
+  { key: 'tongue', label: '舌头' },
+  { key: 'teeth', label: '牙齿' },
+]
+
+const baseRig = computed<FaceRig | null>(() => {
   if (tunedRig.value) return tunedRig.value
   const canvas = work.value
   if (!shapes.value || !canvas) return null
-  const line = workPixels.value ? sampleMouthLine(workPixels.value, shapes.value.mouth) : undefined
-  const derived = deriveRig(shapes.value, canvas.width, canvas.height, line ? { line } : {})
-  if (hairWeights.value) derived.hairWeights = hairWeights.value
-  return derived
+  const colors = workPixels.value ? autoMouthColors(workPixels.value, shapes.value.eyes, shapes.value.mouth) : {}
+  return deriveRig(shapes.value, canvas.width, canvas.height, colors)
+})
+
+/** The derived rig with what the user set by hand on top. */
+const rig = computed<FaceRig | null>(() => {
+  const base = baseRig.value
+  if (!base) return null
+  const next: FaceRig = {
+    ...base,
+    body: {
+      ...base.body,
+      neckY: neckY.value ?? base.body.neckY,
+      bottomY: bottomY.value ?? base.body.bottomY,
+    },
+    mouth: { ...base.mouth, colors: { ...base.mouth.colors, ...colorOverrides.value } },
+  }
+  if (hairMember.value) next.hairWeights = weightsFromMembership(next, hairMember.value)
+  return next
 })
 const eyesKey = computed(() => JSON.stringify(shapes.value?.eyes ?? null))
 const closedStale = computed(() => Boolean(closed.value) && closedSource.value !== 'uploaded' && closedFor.value !== eyesKey.value)
@@ -96,7 +139,13 @@ function resetCharacter(): void {
   stopAudio()
   shapes.value = null
   tunedRig.value = null
-  hairWeights.value = undefined
+  editTab.value = 'face'
+  isPhoto.value = false
+  neckY.value = null
+  bottomY.value = null
+  hairMember.value = null
+  hairNote.value = ''
+  colorOverrides.value = {}
   closed.value = null
   closedSource.value = null
   closedFor.value = ''
@@ -135,10 +184,12 @@ async function loadImage(file: Blob): Promise<void> {
       }
     }
     setWork(result)
+    bottomY.value = foregroundBottom(result)
     step.value = 2
     busy.value = '正在识别五官…'
     const detected = await detectFaceShapes(canvas)
     if (detected && detected.confidence >= 0.6) {
+      isPhoto.value = true
       shapes.value = { eyes: detected.eyes, brows: detected.brows, mouth: detected.mouth }
       note.value = `${cutNote}已自动找到五官，请放大检查一下，再看右边预览里眼睛跟随鼠标是否自然。`
     } else {
@@ -190,6 +241,67 @@ function onShapes(value: FaceShapes): void {
   tunedRig.value = null
 }
 
+/** Run once on the shapes the ten clicks make. */
+function refineClicks(value: FaceShapes): FaceShapes {
+  if (!workPixels.value) return value
+  const { shapes: refined, changed } = refineClickedShapes(workPixels.value, value)
+  note.value = `${changed.join('，')}。放大检查一下，有偏差就拖动修正。`
+  return refined
+}
+
+async function detectHair(): Promise<void> {
+  const current = rig.value
+  const canvas = work.value
+  if (!current || !canvas) return
+  busy.value = '正在找头发…'
+  try {
+    const found = await findHair(canvas, current, isPhoto.value)
+    hairMember.value = found?.member ?? emptyMembership(current)
+    hairNote.value = found
+      ? `已${found.method}找到头发。青色圈是算作头发的点，橙色越深摆得越多；不对的地方用笔刷改。`
+      : '没有自动找到头发，请用笔刷把会飘动的头发刷出来。'
+  } finally {
+    busy.value = ''
+  }
+}
+
+function clearHair(): void {
+  if (rig.value) hairMember.value = emptyMembership(rig.value)
+}
+
+function shake(): void {
+  stage.value?.runtime?.shake()
+}
+
+let lookTimer = 0
+/** Pushes the gaze into each corner in turn, where a loose iris or a white rim would show. */
+function lookCorners(): void {
+  const runtime = stage.value?.runtime
+  if (!runtime) return
+  const corners: Array<[number, number]> = [[-1, 1], [1, 1], [1, -1], [-1, -1], [0, 0]]
+  window.clearTimeout(lookTimer)
+  const next = (i: number) => {
+    runtime.setLookTarget(...corners[i])
+    if (i + 1 < corners.length) lookTimer = window.setTimeout(() => next(i + 1), 800)
+  }
+  next(0)
+}
+
+function colorHex(key: keyof MouthColors): string {
+  const rgb = parseRgb(rig.value?.mouth.colors[key] ?? '') ?? [0, 0, 0]
+  return `#${rgb.map((v) => v.toString(16).padStart(2, '0')).join('')}`
+}
+
+function setColor(key: keyof MouthColors, event: Event): void {
+  const rgb = parseRgb((event.target as HTMLInputElement).value)
+  if (rgb) colorOverrides.value = { ...colorOverrides.value, [key]: `rgb(${rgb.join(', ')})` }
+}
+
+watch(editTab, (tab) => {
+  if (tab === 'hair' && !hairMember.value) void detectHair()
+  if (tab === 'colors') previewOpen.value = 0.7
+})
+
 function restartClicks(): void {
   shapes.value = null
   tunedRig.value = null
@@ -211,11 +323,7 @@ async function redetect(): Promise<void> {
 async function goClosedEyes(): Promise<void> {
   if (!rig.value || !work.value) return
   step.value = 3
-  if (!tunedRig.value && !hairWeights.value) {
-    busy.value = '正在找头发…'
-    hairWeights.value = await hairWeightsFor(source.value ?? work.value, rig.value).catch(() => undefined)
-    busy.value = ''
-  }
+  if (!tunedRig.value && !hairMember.value) await detectHair()
   if (!closed.value || closedStale.value) await makeClosedEyes()
 }
 
@@ -337,6 +445,7 @@ watch(step, (value) => {
   if (value !== 4) stopAudio()
   if (value === 5) note.value = ''
   if (value !== 2) previewOpen.value = 0
+  if (value !== 2) editTab.value = 'face'
 })
 
 function goStep(target: Step): void {
@@ -411,6 +520,7 @@ async function save(): Promise<void> {
 onBeforeUnmount(() => {
   abort?.abort()
   stopAudio()
+  window.clearTimeout(lookTimer)
   if (audioUrl) URL.revokeObjectURL(audioUrl)
 })
 </script>
@@ -469,16 +579,49 @@ onBeforeUnmount(() => {
           </template>
 
           <template v-else-if="step === 2 && work">
-            <p v-if="note" class="note">{{ note }}</p>
-            <LandmarkEditor
-              :image-url="workUrl"
-              :width="work.width"
-              :height="work.height"
-              :model-value="shapes"
-              @update:model-value="onShapes"
-            />
-            <div class="row">
+            <div v-if="shapes" class="tabs" role="tablist">
+              <button type="button" :class="{ 'is-on': editTab === 'face' }" @click="editTab = 'face'">五官</button>
+              <button type="button" :class="{ 'is-on': editTab === 'hair' }" @click="editTab = 'hair'">头发</button>
+              <button type="button" :class="{ 'is-on': editTab === 'colors' }" @click="editTab = 'colors'">嘴色</button>
+            </div>
+            <template v-if="editTab === 'hair' && rig">
+              <p v-if="hairNote" class="note">{{ hairNote }}</p>
+              <HairBrush v-if="hairMember" v-model="hairMember" :image-url="workUrl" :rig="rig" />
               <div class="row-left">
+                <BaseButton size="sm" variant="ghost" :disabled="Boolean(busy)" @click="detectHair">重新识别</BaseButton>
+                <BaseButton size="sm" variant="ghost" @click="clearHair">全部清空</BaseButton>
+                <BaseButton size="sm" variant="ghost" @click="shake">晃一下看看</BaseButton>
+              </div>
+            </template>
+            <template v-else-if="editTab === 'colors' && rig">
+              <p class="note">颜色是从图里自动取的。右边预览已经张开嘴，改了立刻能看到。</p>
+              <div class="swatch-grid">
+                <label v-for="item in COLOR_LABELS" :key="item.key" class="color-field">
+                  <input type="color" :value="colorHex(item.key)" @input="setColor(item.key, $event)" />
+                  <span>{{ item.label }}</span>
+                </label>
+              </div>
+              <div class="row-left">
+                <BaseButton size="sm" variant="ghost" :disabled="!Object.keys(colorOverrides).length" @click="colorOverrides = {}">
+                  恢复自动取色
+                </BaseButton>
+              </div>
+            </template>
+            <template v-else>
+              <p v-if="note" class="note">{{ note }}</p>
+              <LandmarkEditor
+                :image-url="workUrl"
+                :width="work.width"
+                :height="work.height"
+                :model-value="shapes"
+                :refine="refineClicks"
+                :neck-y="rig?.body.neckY"
+                @update:model-value="onShapes"
+                @update:neck-y="neckY = $event"
+              />
+            </template>
+            <div class="row">
+              <div v-if="editTab === 'face'" class="row-left">
                 <BaseButton size="sm" variant="ghost" @click="restartClicks">
                   <template #icon><RotateCcw :size="14" /></template>
                   重新点选
@@ -488,6 +631,7 @@ onBeforeUnmount(() => {
                   自动识别
                 </BaseButton>
               </div>
+              <span v-else />
               <BaseButton variant="primary" :disabled="!rig" @click="goClosedEyes">
                 下一步：闭眼图
                 <ArrowRight :size="14" />
@@ -623,7 +767,11 @@ onBeforeUnmount(() => {
           张嘴预览
           <input v-model.number="previewOpen" type="range" min="0" max="1" step="0.01" />
         </label>
-        <p v-if="rig" class="preview-hint">把鼠标移到窗口各处，看瞳孔是否始终在眼眶里、边缘没有白边。</p>
+        <div v-if="rig" class="preview-actions">
+          <BaseButton size="sm" variant="ghost" @click="lookCorners">看四角</BaseButton>
+          <BaseButton size="sm" variant="ghost" @click="shake">晃一下</BaseButton>
+        </div>
+        <p v-if="rig" class="preview-hint">点「看四角」或把鼠标移到窗口各处，看瞳孔是否始终在眼眶里、边缘没有白边。</p>
       </aside>
     </div>
   </div>
@@ -804,6 +952,58 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+.tabs {
+  display: inline-flex;
+  align-self: flex-start;
+  border: 1px solid var(--av-border-strong);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.tabs button {
+  padding: 6px 16px;
+  border: 0;
+  background: transparent;
+  color: var(--av-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tabs button.is-on {
+  background: var(--av-accent-soft);
+  color: var(--av-accent-strong);
+}
+
+.swatch-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.color-field {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--av-text-soft);
+}
+
+.color-field input {
+  width: 52px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--av-border-strong);
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.preview-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .row-end {

@@ -61,7 +61,11 @@ function bounds(points: Point[]) {
   return { x0, y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 }
 }
 
-/** The closed mouth line's colour: per column between the corners the darkest pixel, then the median. */
+/**
+ * The closed mouth line's colour: per column between the corners the darkest
+ * pixel, then the darkest twentieth. Drawn smiles fade towards the middle and
+ * sag below the corner line, so the search is tall and the median too light.
+ */
 export function sampleMouthLine(image: Pixels, mouth: { left: Point; right: Point }): string | undefined {
   const { left, right } = mouth
   const found: number[][] = []
@@ -69,7 +73,7 @@ export function sampleMouthLine(image: Pixels, mouth: { left: Point; right: Poin
     const t = (x - left.x) / Math.max(1, right.x - left.x)
     const cy = Math.round(left.y + (right.y - left.y) * t)
     let best: number[] | null = null
-    for (let y = cy - 4; y <= cy + 4; y++) {
+    for (let y = cy - 6; y <= cy + 6; y++) {
       if (x < 0 || y < 0 || x >= image.width || y >= image.height) continue
       const o = (y * image.width + x) * 4
       const px = [image.data[o], image.data[o + 1], image.data[o + 2]]
@@ -79,7 +83,7 @@ export function sampleMouthLine(image: Pixels, mouth: { left: Point; right: Poin
   }
   if (found.length < 3) return undefined
   found.sort((a, b) => a[0] + a[1] + a[2] - (b[0] + b[1] + b[2]))
-  const [r, g, b] = found[found.length >> 1]
+  const [r, g, b] = found[Math.floor(found.length / 20)]
   return `rgb(${r}, ${g}, ${b})`
 }
 

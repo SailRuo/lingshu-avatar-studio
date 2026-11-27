@@ -11,14 +11,18 @@ export interface EyeClicks {
 
 export const EYE_CLICK_ORDER: Array<keyof EyeClicks> = ['outer', 'inner', 'top', 'bottom']
 
-/** Points on the quadratic from a to b that passes through `via` halfway. */
+/**
+ * From corner a, round through the extreme point `via`, to corner b: two
+ * quarter ellipses meeting at `via` with a level tangent there. Anime eyes are
+ * rounded like this; a narrow real eye still comes out almond-shaped.
+ */
 function arc(a: Point, via: Point, b: Point, count: number): Point[] {
-  const c = { x: 2 * via.x - (a.x + b.x) / 2, y: 2 * via.y - (a.y + b.y) / 2 }
   const out: Point[] = []
+  const half = count / 2
   for (let i = 0; i < count; i++) {
-    const t = i / count
-    const u = 1 - t
-    out.push({ x: u * u * a.x + 2 * u * t * c.x + t * t * b.x, y: u * u * a.y + 2 * u * t * c.y + t * t * b.y })
+    const [from, k] = i < half ? [a, i / half] : [b, 2 - i / half]
+    const t = (k * Math.PI) / 2
+    out.push({ x: via.x + (from.x - via.x) * Math.cos(t), y: from.y + (via.y - from.y) * Math.sin(t) })
   }
   return out
 }
@@ -31,8 +35,8 @@ function arc(a: Point, via: Point, b: Point, count: number): Point[] {
 export function eyeFromClicks(clicks: EyeClicks): EyeShape {
   const { outer, inner, top, bottom } = clicks
   const [a, b] = outer.x < inner.x ? [outer, inner] : [inner, outer]
-  const upper = arc(a, top, b, 13)
-  const lower = arc(b, bottom, a, 13)
+  const upper = arc(a, top, b, 14)
+  const lower = arc(b, bottom, a, 14)
   const width = Math.hypot(b.x - a.x, b.y - a.y)
   const height = Math.max(1, bottom.y - top.y)
   const rx = Math.min(width * 0.38, height * 0.45)

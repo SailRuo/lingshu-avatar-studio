@@ -1,7 +1,8 @@
 import { buildMattingForeground } from '../cv/matting/rmbg'
 import { foregroundFromSegmentation, type Mask } from '../cv/masks'
 import { segmentImage } from '../cv/segmenter'
-import { createBodyMesh, setHairWeights } from './runtime/bodyMesh'
+import { hairByColour, membershipFrom, type HairMembership } from './derive/hairWeights'
+import { pixelsOf } from './pixels'
 import type { FaceRig } from './types'
 
 /** Long side of the working picture; every coordinate in a rig is in these pixels. */
@@ -148,19 +149,42 @@ export function applyForeground(canvas: HTMLCanvasElement, mask: Mask): HTMLCanv
   return out
 }
 
-/** Hair sway weights from the hair class of the person segmenter; none when it finds no hair. */
-export async function hairWeightsFor(canvas: HTMLCanvasElement, rig: FaceRig): Promise<number[] | undefined> {
-  const seg = await segmentImage(canvas)
-  const hairIndex = seg?.labels.findIndex((label) => label.toLowerCase().includes('hair')) ?? -1
-  if (!seg || hairIndex < 0) return undefined
-  const mesh = createBodyMesh(rig.width, rig.height)
-  let found = 0
-  setHairWeights(mesh, rig.body, (x, y) => {
-    const sx = Math.min(seg.width - 1, Math.max(0, Math.floor((x / rig.width) * seg.width)))
-    const sy = Math.min(seg.height - 1, Math.max(0, Math.floor((y / rig.height) * seg.height)))
-    const hit = seg.categories[sy * seg.width + sx] === hairIndex
-    if (hit) found++
-    return hit
-  })
-  return found ? Array.from(mesh.hair, (w) => Math.round(w * 100) / 100) : undefined
+/**
+ * Which mesh vertices are hair. Photos go to the person segmenter's hair
+ * class first; drawings to hair by colour, which the segmenter does not
+ * understand. Each falls back to the other.
+ */
+export async function findHair(
+  canvas: HTMLCanvasElement,
+  rig: FaceRig,
+  photo: boolean,
+): Promise<{ member: HairMembership; method: string } | null> {
+  const bySegmenter = async () => {
+    const seg = await segmentImage(canvas).catch(() => null)
+    const hairIndex = seg?.labels.findIndex((label) => label.toLowerCase().includes('hair')) ?? -1
+    if (!seg || hairIndex < 0) return null
+    const member = membershipFrom(rig, (x, y) => {
+      const sx = Math.min(seg.width - 1, Math.max(0, Math.floor((x / rig.width) * seg.width)))
+      const sy = Math.min(seg.height - 1, Math.max(0, Math.floor((y / rig.height) * seg.height)))
+      return seg.categories[sy * seg.width + sx] === hairIndex
+    })
+    return member.reduce((n, v) => n + v, 0) >= 30 ? { member, method: '人像分割' } : null
+  }
+  const byColour = () => {
+    const member = hairByColour(pixelsOf(canvas), rig)
+    return member ? { member, method: '按颜色' } : null
+  }
+  return photo ? ((await bySegmenter()) ?? byColour()) : (byColour() ?? (await bySegmenter()))
+}
+
+/** The lowest row the character reaches; the picture's bottom when it is not cut out. */
+export function foregroundBottom(canvas: HTMLCanvasElement): number {
+  const { width, height } = canvas
+  const data = canvas.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, width, height).data
+  for (let y = height - 1; y > 0; y--) {
+    let solid = 0
+    for (let x = 0; x < width; x++) if (data[(y * width + x) * 4 + 3] > 127) solid++
+    if (solid > width * 0.01) return y + 1
+  }
+  return height
 }

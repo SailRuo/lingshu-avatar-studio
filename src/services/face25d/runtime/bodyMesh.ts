@@ -85,7 +85,11 @@ export function createBodyMesh(width: number, height: number, cols = MESH_COLS, 
 }
 
 /** Fills `mesh.hair` from a hair test, so loose hair below the crown sways and the crown stays put. */
-export function setHairWeights(mesh: BodyMesh, body: BodySpec, isHair: (x: number, y: number) => boolean): void {
+export function setHairWeights(
+  mesh: BodyMesh,
+  body: BodySpec,
+  isHair: (x: number, y: number, vertex: number) => boolean,
+): void {
   const { centerX: CX, neckY: N, faceScale: s } = body
   const L = body.bottomY - N
   const { cols, rows, rest, hair } = mesh
@@ -94,7 +98,7 @@ export function setHairWeights(mesh: BodyMesh, body: BodySpec, isHair: (x: numbe
     const y = rest[i * 2 + 1]
     let w = 0
     const side = Math.abs(x - CX)
-    if (y < N + 0.68 * L && !(side < 0.76 * s && y > N + 0.36 * s) && isHair(x, y)) {
+    if (y < N + 0.68 * L && !(side < 0.76 * s && y > N + 0.36 * s) && isHair(x, y, i)) {
       const u = (x - CX) / (1.09 * s)
       const v = (y - (N - 0.64 * s)) / (1.13 * s)
       const outside = Math.max(0, Math.hypot(u, v) - 0.45)
