@@ -39,15 +39,6 @@ const traitsText = computed({
   },
 })
 
-/** Which mouth model drives the stage while the character speaks. */
-const visemeMode = computed({
-  get: () => record.value?.persona.voice.visemeMode ?? 'approx',
-  set: (value: string) => {
-    if (!record.value) return
-    record.value.persona.voice.visemeMode = value === 'approx' ? 'approx' : 'envelope'
-    record.value.persona.voice.visemeModeMigrated = true
-  },
-})
 const valuesText = computed({
   get: () => record.value?.persona.personality.values.join('、') ?? '',
   set: (value: string) => {
@@ -178,7 +169,7 @@ onMounted(async () => {
               <p class="av-kicker">Identity</p>
               <h2 class="card-title">身份</h2>
             </div>
-            <span class="av-pill">{{ record.manifest.tier === 'full' ? '完整绑定' : '简化模式' }}</span>
+            <span class="av-pill">{{ layered ? '旧版' : '一图生成' }}</span>
           </div>
           <div class="form-grid">
             <Field label="显示名">
@@ -288,16 +279,6 @@ onMounted(async () => {
             </div>
             <RouterLink to="/settings/providers" class="voice-config-link">修改用途配置</RouterLink>
           </div>
-          <Field
-            label="口型"
-            class="viseme-field"
-            help="「音量跟随」只让嘴巴随声音开合；「精细口型」会分析音频频谱，圆唇、露齿等口型会分开变化。"
-          >
-            <select v-model="visemeMode" class="av-select">
-              <option value="envelope">音量跟随</option>
-              <option value="approx">精细口型</option>
-            </select>
-          </Field>
           <p class="voice-note">
             <Volume2 :size="13" />
             语音服务商、模型和音色在「服务商 → 用途配置」里统一选择；保存人设时会写入当前配置。试听和口型请在角色舞台的聊天面板里使用。
@@ -472,10 +453,6 @@ onMounted(async () => {
   color: var(--av-accent);
   font-size: 10px;
   white-space: nowrap;
-}
-
-.viseme-field {
-  margin-top: 14px;
 }
 
 .voice-note {

@@ -58,11 +58,14 @@ export interface FaceRecordInput {
   closedEyes: ClosedEyesSource
   imageProviderId?: string
   imageModel?: string
+  /** Rebuilding an existing character: keep its id, so it is replaced rather than duplicated. */
+  replaces?: { id: string; createdAt: number }
 }
 
 export function buildFaceRecord(input: FaceRecordInput): FaceCharacterRecord {
-  const id = newId('chr')
+  const id = input.replaces?.id ?? newId('chr')
   const now = Date.now()
+  const createdAt = input.replaces?.createdAt ?? now
   const name = input.name.trim() || '未命名角色'
   const manifest: FaceManifest = {
     format: 'lingshu-avatar',
@@ -71,7 +74,7 @@ export function buildFaceRecord(input: FaceRecordInput): FaceCharacterRecord {
     tier: 'face25d',
     id,
     name,
-    createdAt: now,
+    createdAt,
     updatedAt: now,
     face: input.rig,
     provenance: {
@@ -98,7 +101,7 @@ export function buildFaceRecord(input: FaceRecordInput): FaceCharacterRecord {
     persona: { ...input.persona, displayName: name },
     layers,
     thumbnail: input.thumbnail,
-    createdAt: now,
+    createdAt,
     updatedAt: now,
   }
 }

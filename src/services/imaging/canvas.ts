@@ -1,7 +1,6 @@
 import type { Rect } from '../../types/character'
-import { clampRect } from '../cv/geometry'
 import type { Mask } from '../cv/masks'
-import { maskToCanvas } from '../cv/masks'
+import { clampRect, maskToCanvas } from '../cv/masks'
 
 export interface SourceCanvas {
   canvas: HTMLCanvasElement

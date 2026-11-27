@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ArrowRight, Check, ImageUp, LoaderCircle, Music, Play, RotateCcw, Save, Square, Wand2 } from 'lucide-vue-next'
 import BaseButton from '../components/ui/BaseButton.vue'
 import FaceStage from '../components/stage/FaceStage.vue'
 import LandmarkEditor from '../components/create/LandmarkEditor.vue'
 import HairBrush from '../components/create/HairBrush.vue'
+import TextToImage from '../components/create/TextToImage.vue'
+import { isFaceRecord, type CharacterRecord, type CharacterSpec } from '../types/character'
+import { composeLegacyCanvas } from '../services/storage/legacy'
 import { useProviderStore } from '../stores/useProviderStore'
 import { useCharacterStore } from '../stores/useCharacterStore'
 import { useUiStore } from '../stores/useUiStore'
@@ -39,6 +42,7 @@ const providers = useProviderStore()
 const characters = useCharacterStore()
 const ui = useUiStore()
 const router = useRouter()
+const route = useRoute()
 
 const steps: Array<{ id: Step; label: string; detail: string }> = [
   { id: 1, label: '选图', detail: '一张正脸立绘或照片' },
@@ -54,6 +58,9 @@ const BACKGROUNDS = [
 ]
 
 const step = ref<Step>(1)
+const pickMode = ref<'upload' | 'text'>('upload')
+/** The older character being rebuilt; saving replaces it and keeps its persona. */
+const rebuilding = shallowRef<CharacterRecord | null>(null)
 const busy = ref('')
 const note = ref('')
 const cutBackground = ref(true)
@@ -202,6 +209,29 @@ async function loadImage(file: Blob): Promise<void> {
     busy.value = ''
   }
 }
+
+async function onGenerated(image: Blob, spec: CharacterSpec): Promise<void> {
+  if (spec.name.trim()) name.value = spec.name.trim()
+  description.value = spec.description.trim()
+  await loadImage(image)
+}
+
+async function startRebuild(id: string): Promise<void> {
+  const found = await characters.get(id)
+  if (!found || isFaceRecord(found)) return
+  rebuilding.value = found
+  name.value = found.name
+  description.value = found.persona.background
+  greeting.value = found.persona.greeting
+  const picture = await composeLegacyCanvas(found)
+  await loadImage(await canvasToPng(picture))
+  note.value = `正在重做「${found.name}」，保存后会替换旧版，人设保留。${note.value}`
+}
+
+onMounted(() => {
+  const from = route.query.from
+  if (typeof from === 'string' && from) void startRebuild(from)
+})
 
 async function loadSample(): Promise<void> {
   resetCharacter()
@@ -482,14 +512,13 @@ async function save(): Promise<void> {
   try {
     const characterName = name.value.trim() || '未命名角色'
     const tts = providers.isRoleReady('tts') ? providers.roleProvider('tts') : undefined
-    const persona = defaultPersona(
+    const previous = rebuilding.value?.persona
+    const persona = previous ? { ...previous, greeting: greeting.value.trim() || previous.greeting } : defaultPersona(
       { name: characterName, description: description.value, style: '', hair: '', eyes: '', outfit: '', palette: '', aspect: '1:1' },
       {
         ...(greeting.value.trim() ? { greeting: greeting.value.trim() } : {}),
         voice: {
           speed: 1,
-          visemeMode: 'approx',
-          visemeModeMigrated: true,
           providerId: tts?.id,
           model: tts ? providers.roleModel('tts') || undefined : undefined,
           voiceId: tts ? providers.roleVoiceValue() || undefined : undefined,
@@ -514,6 +543,7 @@ async function save(): Promise<void> {
       closedEyes: closedSource.value,
       imageProviderId: imageProvider?.id,
       imageModel: imageProvider ? providers.roleModel('image') || undefined : undefined,
+      replaces: rebuilding.value ? { id: rebuilding.value.id, createdAt: rebuilding.value.createdAt } : undefined,
     })
     await characters.save(record)
     ui.notify('角色已保存', 'success')
@@ -571,7 +601,16 @@ onBeforeUnmount(() => {
 
           <template v-if="step === 1">
             <p v-if="note" class="note">{{ note }}</p>
-            <label class="drop" @dragover.prevent @drop.prevent="onDrop">
+            <div class="tabs" role="tablist">
+              <button type="button" :class="{ 'is-on': pickMode === 'upload' }" @click="pickMode = 'upload'">
+                用一张图
+              </button>
+              <button type="button" :class="{ 'is-on': pickMode === 'text' }" @click="pickMode = 'text'">
+                用文字生成
+              </button>
+            </div>
+            <TextToImage v-if="pickMode === 'text'" @generated="onGenerated" />
+            <label v-else class="drop" @dragover.prevent @drop.prevent="onDrop">
               <ImageUp :size="28" />
               <span class="drop-title">拖一张图到这里，或点击选择</span>
               <span class="drop-hint">正脸、眼睛睁开、嘴巴闭着的半身像效果最好。二次元立绘和真人照片都可以。</span>

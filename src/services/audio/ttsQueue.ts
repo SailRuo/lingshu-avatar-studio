@@ -1,8 +1,6 @@
 import { splitSpeechSentences } from '../providers/tts'
 import { SpeechPlayer } from './player'
 import { PcmStreamPlayer } from './pcmStreamPlayer'
-import type { MouthStateId } from '../../types/character'
-import type { MouthShape, VisemeMode } from './viseme'
 
 export interface LiveSpeechHandlers {
   /** Raw PCM frames as they arrive from the live session. */
@@ -23,8 +21,6 @@ export interface SpeakOptions {
   synthesize?: (text: string, signal: AbortSignal) => Promise<Blob>
   /** Live streaming synthesis; takes precedence over `synthesize`. */
   live?: LiveSpeechSource
-  /** How the mouth follows the audio. */
-  visemeMode?: VisemeMode
   onSentence?: (text: string, index: number) => void
   onError?: (error: unknown) => void
 }
@@ -39,26 +35,10 @@ export class SpeechQueue {
     return this.player.isPlaying
   }
 
-  mouthOpen(): number {
-    return this.mouthShape().openness
-  }
-
   /** How open the mouth is for the sound being heard, 0..1, from the sound alone. */
   openness(): number {
     if (this.stream.isActive) return this.stream.openness()
     return this.player.openness()
-  }
-
-  /** The plate for the syllable being heard, or null when the text is missing. */
-  mouthState(): MouthStateId | null {
-    if (this.stream.isActive) return this.stream.mouthState()
-    return this.player.mouthState()
-  }
-
-  /** The mouth shape that belongs to the audio currently being heard. */
-  mouthShape(): MouthShape {
-    if (this.stream.isActive) return this.stream.shape()
-    return this.player.mouthShape()
   }
 
   async speak(text: string, options: SpeakOptions): Promise<void> {
@@ -80,7 +60,7 @@ export class SpeechQueue {
         options.onSentence?.(sentence, index)
         const blob = await options.synthesize!(sentence, controller.signal)
         if (controller.signal.aborted) break
-        await this.player.play(blob, { visemeMode: options.visemeMode, text: sentence })
+        await this.player.play(blob)
       }
     } catch (err) {
       if (!controller.signal.aborted) options.onError?.(err)
@@ -97,7 +77,7 @@ export class SpeechQueue {
     this.controller = controller
     this.running = true
     try {
-      await this.stream.prepare({ visemeMode: options.visemeMode, text })
+      await this.stream.prepare()
       await options.live!.run(text, {
         onAudio: (pcm, sampleRate) => this.stream.append(pcm, sampleRate),
         signal: controller.signal,

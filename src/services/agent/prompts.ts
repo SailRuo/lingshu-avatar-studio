@@ -23,16 +23,3 @@ export function buildBasePrompt(spec: CharacterSpec): string {
     .filter(Boolean)
     .join(' ')
 }
-
-export function summarizeSpecForVision(spec: CharacterSpec): string {
-  return [
-    `name: ${spec.name}`,
-    `description: ${spec.description}`,
-    spec.style ? `style: ${spec.style}` : '',
-    spec.hair ? `hair: ${spec.hair}` : '',
-    spec.eyes ? `eyes: ${spec.eyes}` : '',
-    spec.outfit ? `outfit: ${spec.outfit}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n')
-}

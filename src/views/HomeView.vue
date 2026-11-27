@@ -49,11 +49,7 @@ function roleLabel(role: (typeof roles)[number]['id']): string {
 }
 
 function tierLabel(tier: CharacterMeta['tier']): string {
-  if (tier === 'full') return '完整绑定'
-  if (tier === 'layered-lite') return '基础分层'
-  if (tier === 'portrait-plus') return '半身动态'
-  if (tier === 'face25d') return '一图生成'
-  return '单图动态'
+  return tier === 'face25d' ? '一图生成' : '旧版'
 }
 
 function formatDate(ts: number): string {
@@ -96,25 +92,19 @@ onMounted(async () => {
       <div class="hero-copy">
         <p class="av-kicker">Browser studio · bring your own keys</p>
         <h1 class="hero-title av-title">
-          把一张设定，
+          把一张图，
           <br />
-          变成会呼吸的数字人。
+          变成会说话的数字人。
         </h1>
         <p class="hero-desc">
-          接上你自己的生图模型与多模态模型。生成正面立绘，自动拆分图层、绑定表情与口型，
-          然后和 TA 说话。角色包保存在本机，密钥不上传。
+          选一张正脸立绘或照片，也可以用文字生成一张。确认五官后，TA 会随声音开口、眨眼、
+          目光跟着你，还能微笑和害羞。角色包保存在本机，密钥不上传。
         </p>
         <div class="hero-actions">
           <RouterLink to="/create">
             <BaseButton variant="primary" size="lg">
               <template #icon><Sparkles :size="16" /></template>
               开始创建
-            </BaseButton>
-          </RouterLink>
-          <RouterLink to="/create/image">
-            <BaseButton size="lg">
-              <template #icon><ImageUp :size="16" /></template>
-              从一张图开始
             </BaseButton>
           </RouterLink>
           <BaseButton size="lg" @click="fileInput?.click()">
@@ -124,8 +114,8 @@ onMounted(async () => {
         </div>
         <div class="hero-facts">
           <span><KeyRound :size="14" /> BYOK · 本地密钥</span>
-          <span><ScanFace :size="14" /> 自动分层与绑骨</span>
-          <span><Sparkles :size="14" /> 自研 2.5D 角色包</span>
+          <span><ImageUp :size="14" /> 一张图就够</span>
+          <span><Volume2 :size="14" /> 口型只听声音</span>
         </div>
       </div>
 
@@ -158,7 +148,7 @@ onMounted(async () => {
           </div>
           <span class="art-vignette" />
         </div>
-        <span class="art-caption">LIVE LAYERS / 2.5D</span>
+        <span class="art-caption">ONE PICTURE / 2.5D</span>
       </div>
     </section>
 
@@ -217,7 +207,7 @@ onMounted(async () => {
       <EmptyState
         v-else-if="!characters.characters.length"
         title="还没有角色"
-        description="准备一个生图模型的 Key，写一句角色设定，剩下的交给自动分层与绑定。"
+        description="选一张正脸立绘或照片，确认一下五官，TA 就能开口说话。"
       >
         <RouterLink to="/create">
           <BaseButton variant="primary">

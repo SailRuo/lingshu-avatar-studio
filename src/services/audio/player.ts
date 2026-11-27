@@ -1,16 +1,5 @@
-import { computeEnvelope, sampleEnvelope, type Envelope } from './envelope'
-import { MouthDrive, sampleTrack, speechTracks } from './speechDrive'
+import { sampleTrack } from './speechDrive'
 import { openTrack } from './openTrack'
-import {
-  analyzeMouthShapes,
-  DEFAULT_HOP_MS,
-  MouthShapeSmoother,
-  REST_SHAPE,
-  shapeForMode,
-  type MouthShape,
-  type VisemeMode,
-} from './viseme'
-import type { MouthStateId } from '../../types/character'
 
 let sharedContext: AudioContext | null = null
 
@@ -71,14 +60,7 @@ export function installAudioUnlock(): void {
 export class SpeechPlayer {
   private source: AudioBufferSourceNode | null = null
   private gain: GainNode | null = null
-  private envelope: Envelope | null = null
-  private shapes: MouthShape[] = []
-  private driveOpen: Float32Array | null = null
-  private driveVowel: Float32Array | null = null
   private open: Float32Array | null = null
-  private drive = new MouthDrive()
-  private driveAt = 0
-  private visemeMode: VisemeMode = 'envelope'
   private startedAt = 0
   private ended = false
   private stopResolve: (() => void) | null = null
@@ -87,7 +69,7 @@ export class SpeechPlayer {
     return !!this.source && !this.ended
   }
 
-  async play(blob: Blob, options: { visemeMode?: VisemeMode; text?: string } = {}): Promise<void> {
+  async play(blob: Blob): Promise<void> {
     const ctx = await ensureAudioUnlocked()
     if (ctx.state !== 'running') {
       // One more attempt outside the original gesture. If the context still
@@ -104,23 +86,7 @@ export class SpeechPlayer {
     }
     const buffer = await ctx.decodeAudioData(await blob.arrayBuffer())
     this.stop()
-    this.visemeMode = options.visemeMode ?? 'envelope'
-    const envelope = computeEnvelope(buffer)
-    // The envelope already carries a normalised, gated loudness curve, so it
-    // doubles as the loudness source for the mouth-shape analysis.
-    const raw = analyzeMouthShapes(buffer.getChannelData(0), buffer.sampleRate, {
-      hopMs: DEFAULT_HOP_MS,
-      loudness: (index) => envelope.values[index] ?? 0,
-    })
-    const smoother = new MouthShapeSmoother({ hopMs: DEFAULT_HOP_MS })
-    this.shapes = raw.map((shape) => smoother.push(shape))
-    const channel = buffer.getChannelData(0)
-    const tracks = speechTracks(channel, buffer.sampleRate)
-    this.driveOpen = tracks.open
-    this.driveVowel = tracks.vowel
-    this.open = openTrack(channel, buffer.sampleRate)
-    this.drive.reset()
-    this.driveAt = 0
+    this.open = openTrack(buffer.getChannelData(0), buffer.sampleRate)
     const source = ctx.createBufferSource()
     source.buffer = buffer
     const gain = ctx.createGain()
@@ -129,7 +95,6 @@ export class SpeechPlayer {
     gain.connect(ctx.destination)
     this.source = source
     this.gain = gain
-    this.envelope = envelope
     this.startedAt = ctx.currentTime + 0.035
     this.ended = false
     const done = new Promise<void>((resolve) => {
@@ -137,7 +102,6 @@ export class SpeechPlayer {
       source.onended = () => {
         this.ended = true
         this.source = null
-        this.envelope = null
         this.stopResolve = null
         resolve()
       }
@@ -146,44 +110,10 @@ export class SpeechPlayer {
     return done
   }
 
-  mouthOpen(): number {
-    if (!this.source || !this.envelope) return 0
-    const ctx = getAudioContext()
-    const elapsedMs = (ctx.currentTime - this.startedAt) * 1000
-    return sampleEnvelope(this.envelope, elapsedMs, 80)
-  }
-
   /** How open the mouth is for the sound being heard, 0..1. */
   openness(): number {
     if (!this.source || !this.open) return 0
     return sampleTrack(this.open, getAudioContext().currentTime - this.startedAt)
-  }
-
-  /** The plate for the sound being heard. Null when nothing is playing. */
-  mouthState(): MouthStateId | null {
-    if (!this.source || !this.driveOpen || !this.driveVowel) return null
-    const ctx = getAudioContext()
-    const elapsed = ctx.currentTime - this.startedAt
-    if (elapsed < 0) return 'rest'
-    const dt = Math.min(0.05, Math.max(0, elapsed - this.driveAt))
-    this.driveAt = elapsed
-    return this.drive.step(
-      sampleTrack(this.driveOpen, elapsed),
-      sampleTrack(this.driveVowel, elapsed),
-      dt,
-      () => true,
-    )
-  }
-
-  /** The mouth shape that belongs to the audio currently being heard. */
-  mouthShape(): MouthShape {
-    if (!this.source || !this.shapes.length) return REST_SHAPE
-    const ctx = getAudioContext()
-    const elapsedMs = (ctx.currentTime - this.startedAt) * 1000
-    const index = Math.floor((elapsedMs - 80) / DEFAULT_HOP_MS)
-    if (index < 0) return REST_SHAPE
-    const shape = this.shapes[Math.min(this.shapes.length - 1, index)] ?? REST_SHAPE
-    return shapeForMode(shape, this.visemeMode)
   }
 
   stop(): void {
@@ -200,12 +130,7 @@ export class SpeechPlayer {
       this.gain.disconnect()
       this.gain = null
     }
-    this.envelope = null
-    this.shapes = []
-    this.driveOpen = null
-    this.driveVowel = null
     this.open = null
-    this.drive.reset()
     this.ended = true
     this.stopResolve?.()
     this.stopResolve = null

@@ -2,7 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { ArrowLeft, FileArchive, LoaderCircle, Music, Pencil, Zap } from 'lucide-vue-next'
-import { isFaceRecord, type FaceCharacterRecord } from '../types/character'
+import { isFaceRecord, type CharacterRecord, type FaceCharacterRecord } from '../types/character'
+import { composeLegacyCanvas } from '../services/storage/legacy'
 import { useCharacterStore } from '../stores/useCharacterStore'
 import { useProviderStore } from '../stores/useProviderStore'
 import { useUiStore } from '../stores/useUiStore'
@@ -30,6 +31,9 @@ const providers = useProviderStore()
 const ui = useUiStore()
 
 const record = shallowRef<FaceCharacterRecord | null>(null)
+/** An older layered character: shown as a still picture with a rebuild offer. */
+const legacy = shallowRef<CharacterRecord | null>(null)
+const legacyUrl = ref('')
 const rest = shallowRef<HTMLCanvasElement | null>(null)
 const restClosed = shallowRef<HTMLCanvasElement | null>(null)
 const loading = ref(true)
@@ -61,6 +65,11 @@ async function loadCharacter() {
   loading.value = true
   try {
     const found = await characters.get(String(route.params.id || ''))
+    if (found && !isFaceRecord(found)) {
+      legacy.value = found
+      legacyUrl.value = (await composeLegacyCanvas(found)).toDataURL('image/png')
+      return
+    }
     if (!found || !isFaceRecord(found) || !found.layers.rest || !found.layers.restClosed) {
       notFound.value = true
       return
@@ -194,6 +203,19 @@ onBeforeUnmount(stopSpeech)
     正在读取角色…
   </div>
 
+  <div v-else-if="legacy" class="character-missing">
+    <p class="av-kicker">Older character</p>
+    <h1 class="av-title">{{ legacy.name }} 是旧版角色</h1>
+    <p class="av-muted">旧版的分层动画已经下线。用这张图重新做一遍，五官确认后就能继续说话，人设会保留。</p>
+    <img v-if="legacyUrl" :src="legacyUrl" :alt="legacy.name" class="legacy-picture" />
+    <div class="legacy-actions">
+      <RouterLink to="/"><BaseButton>返回工作室</BaseButton></RouterLink>
+      <RouterLink :to="{ name: 'create', query: { from: legacy.id } }">
+        <BaseButton variant="primary">用这张图重新做</BaseButton>
+      </RouterLink>
+    </div>
+  </div>
+
   <div v-else-if="notFound || !record || !rig || !rest || !restClosed" class="character-missing">
     <p class="av-kicker">Not found</p>
     <h1 class="av-title">这个角色不在这里</h1>
@@ -303,6 +325,18 @@ onBeforeUnmount(stopSpeech)
 
 .character-missing h1 {
   font-size: 30px;
+}
+
+.legacy-picture {
+  max-width: 280px;
+  max-height: 46vh;
+  border-radius: var(--av-radius);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.legacy-actions {
+  display: flex;
+  gap: 10px;
 }
 
 .spin {

@@ -1,5 +1,4 @@
 import type { Point, Rect } from '../../types/character'
-import { clamp, clampRect } from './geometry'
 import type { SegmentationResult } from './segmenter'
 
 export interface Mask {
@@ -515,4 +514,14 @@ export function removeSmallComponents(mask: Mask, minArea: number, threshold = 1
   return { width, height, data }
 }
 
-export { clamp }
+export function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+export function clampRect(rect: Rect, width: number, height: number): Rect {
+  const x = clamp(rect.x, 0, width - 1)
+  const y = clamp(rect.y, 0, height - 1)
+  const right = clamp(rect.x + rect.w, x + 1, width)
+  const bottom = clamp(rect.y + rect.h, y + 1, height)
+  return { x, y, w: right - x, h: bottom - y }
+}

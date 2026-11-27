@@ -1,5 +1,4 @@
 import type { Persona } from './persona'
-import type { RigDocument } from './rig'
 import type { FaceRig } from '../services/face25d/types'
 
 export interface Point {
@@ -52,39 +51,6 @@ export interface TextureDef {
   bbox: Rect
 }
 
-/**
- * A pre-rendered mouth state.
- *
- * `rest`, `half`, `open`, `round`, `purse`, `wide`, `teeth` and `frown` are
- * pictures of the mouth, produced once per character. Only the mouth pixels change.
- * The runtime crossfades between them instead of deforming a closed mouth.
- */
-export type MouthStateId = 'rest' | 'half' | 'open' | 'round' | 'purse' | 'wide' | 'teeth' | 'frown'
-
-export interface MouthStateDef {
-  /** Key in `CharacterRecord.layers`, e.g. `mouthState_open`. */
-  layer: string
-  /** Patch rectangle in canvas coordinates. */
-  box: Rect
-}
-
-export interface MouthStateSet {
-  /** Pivot for an optional jaw stretch, in canvas coordinates. */
-  pivot: Point
-  /** Crossfade between two states. */
-  crossfadeMs: number
-  /** State used while the character is silent. */
-  rest: MouthStateId
-  states: Partial<Record<MouthStateId, MouthStateDef>>
-}
-
-export interface ExpressionDef {
-  id: string
-  nameZh: string
-  textures: Record<string, string>
-  crossfadeMs?: number
-}
-
 export interface CharacterManifest {
   format: 'lingshu-avatar'
   formatVersion: 1
@@ -97,9 +63,7 @@ export interface CharacterManifest {
   layerOrder: LayerId[]
   layers: Partial<Record<LayerId, LayerDef>>
   textures: Record<string, TextureDef>
-  expressions: ExpressionDef[]
-  /** Present when the mouth is a set of pre-rendered pictures. */
-  mouthStates?: MouthStateSet
+  expressions: unknown[]
   capabilities: {
     layered: boolean
     blink: 'texture' | 'warp' | 'none'
@@ -123,11 +87,16 @@ export interface CharacterManifest {
   notes?: string[]
 }
 
+/**
+ * A character from the older layered pipeline. It is no longer rendered; its
+ * layers are only stacked back into one picture to rebuild it.
+ */
 export interface CharacterRecord {
   id: string
   name: string
   manifest: CharacterManifest
-  rig: RigDocument
+  /** The old layer rig, kept as stored and never read. */
+  rig: unknown
   persona: Persona
   layers: Record<string, Blob>
   thumbnail?: Blob
@@ -174,7 +143,7 @@ export interface FaceCharacterRecord {
   id: string
   name: string
   manifest: FaceManifest
-  /** Unused; kept so the stored row has the same columns as a layered character. */
+  /** Unused; kept so the stored row has the same columns as an older layered character. */
   rig: Record<string, never>
   persona: Persona
   layers: Partial<Record<FaceLayerId, Blob>>

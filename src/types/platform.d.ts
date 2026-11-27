@@ -1,6 +1,5 @@
 import type { AnyCharacterTier, CharacterManifest, FaceManifest } from './character'
 import type { Persona } from './persona'
-import type { RigDocument } from './rig'
 
 export interface PlatformHttpMeta {
   type: 'meta'
@@ -94,7 +93,7 @@ export interface PlatformCharacterPayload {
   createdAt: number
   updatedAt: number
   manifest: CharacterManifest | FaceManifest
-  rig: RigDocument | Record<string, never>
+  rig: unknown
   persona: Persona
   thumbnail: PlatformBlobPayload | null
   layers: PlatformCharacterLayer[]
@@ -116,7 +115,7 @@ export interface PlatformCharacterRecord {
   createdAt: number
   updatedAt: number
   manifest: CharacterManifest | FaceManifest
-  rig: RigDocument | Record<string, never>
+  rig: unknown
   persona: Persona
   thumbnail: PlatformBlobPayload | null
   layers: PlatformCharacterLayer[]

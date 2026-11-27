@@ -1,12 +1,6 @@
 import { strFromU8, unzipSync } from 'fflate'
-import type {
-  AnyCharacterRecord,
-  CharacterManifest,
-  MouthStateDef,
-  MouthStateId,
-} from '../../types/character'
+import type { AnyCharacterRecord, CharacterManifest } from '../../types/character'
 import type { Persona } from '../../types/persona'
-import type { RigDocument } from '../../types/rig'
 import { newId } from '../id'
 import { faceRecordFromFiles } from '../face25d/pack'
 
@@ -61,12 +55,11 @@ export async function importCharacterZip(file: File): Promise<AnyCharacterRecord
       throw err
     }
   }
-  if (!unzipped['rig.json']) throw new Error('角色包缺少 rig.json。')
   if (!unzipped['persona.json']) throw new Error('角色包缺少 persona.json。')
 
   const manifest = parseJson<CharacterManifest>(unzipped['manifest.json'], 'manifest.json')
   validateManifest(manifest)
-  const rig = parseJson<RigDocument>(unzipped['rig.json'], 'rig.json')
+  const rig: unknown = unzipped['rig.json'] ? parseJson(unzipped['rig.json'], 'rig.json') : {}
   const persona = parseJson<Persona>(unzipped['persona.json'], 'persona.json')
 
   const id = newId('chr')
@@ -83,23 +76,6 @@ export async function importCharacterZip(file: File): Promise<AnyCharacterRecord
     if (data) layers[layerId] = new Blob([data], { type: 'image/png' })
   }
   if (!Object.keys(layers).length) throw new Error('角色包里没有可用的图层文件。')
-
-  // Mouth-state pictures are stored as extra layers and referenced by the
-  // manifest, not by `manifest.layers`, so they need their own pass.
-  if (manifest.mouthStates) {
-    const states: Partial<Record<MouthStateId, MouthStateDef>> = {}
-    for (const [stateId, def] of Object.entries(manifest.mouthStates.states) as Array<
-      [MouthStateId, MouthStateDef | undefined]
-    >) {
-      if (!def) continue
-      const data = unzipped[`layers/${def.layer}.png`]
-      if (!data) continue
-      layers[def.layer] = new Blob([data], { type: 'image/png' })
-      states[stateId] = def
-    }
-    manifest.mouthStates = { ...manifest.mouthStates, states }
-    if (!Object.keys(states).length) delete manifest.mouthStates
-  }
 
   const thumbnailBytes = unzipped['thumbnail.png']
   const thumbnail = thumbnailBytes

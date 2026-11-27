@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import type { CharacterManifest, CharacterRecord } from '../../src/types/character'
-import type { RigDocument } from '../../src/types/rig'
 import { defaultPersona } from '../../src/services/agent/persona'
 import { exportCharacterZip } from '../../src/services/pack/exportZip'
 import { importCharacterZip } from '../../src/services/pack/importZip'
@@ -39,17 +38,7 @@ function makeRecord(): CharacterRecord {
     capabilities: { layered: false, blink: 'none', mouth: 'none', hair: false },
     files: { rig: 'rig.json', persona: 'persona.json', thumbnail: 'thumbnail.png' },
   }
-  const rig: RigDocument = {
-    formatVersion: 1,
-    canvas: { width: 512, height: 768 },
-    nodes: [{ id: 'root', parent: null, pivot: { x: 256, y: 720 }, depth: 0 }],
-    meshes: {},
-    parameters: [],
-    bindings: [],
-    states: [],
-    motions: {},
-    limits: { angleX: 0.45, angleY: 0.35, angleZ: 0.25 },
-  }
+  const rig = { formatVersion: 1, nodes: [] }
   const persona = defaultPersona({
     name: '测试角色',
     description: '用于导出导入测试',

@@ -100,18 +100,5 @@ export function migrateCharacterRecord(record: AnyCharacterRecord): AnyCharacter
       },
     }
   }
-  const voice = next.persona.voice
-  // Older builds defaulted every character to the loudness-only mouth model.
-  // Move them to the richer viseme model once; the marker keeps a user who
-  // deliberately switches back from being migrated again on the next load.
-  if (voice.visemeMode === 'envelope' && !voice.visemeModeMigrated) {
-    next = {
-      ...next,
-      persona: {
-        ...next.persona,
-        voice: { ...voice, visemeMode: 'approx', visemeModeMigrated: true },
-      },
-    }
-  }
   return next
 }

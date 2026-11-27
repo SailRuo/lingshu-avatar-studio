@@ -87,40 +87,18 @@ describe('pcm stream player', () => {
     player.stop()
   })
 
-  it('reports the mouth shape of the audio being heard', async () => {
+  it('opens the mouth for the audio being heard, and not before', async () => {
     const { PcmStreamPlayer } = await import('../../src/services/audio/pcmStreamPlayer')
     const player = new PcmStreamPlayer()
     context.currentTime = 0
-    await player.prepare({ visemeMode: 'approx' })
+    await player.prepare()
     player.append(roundedVowelPcm(1), SAMPLE_RATE)
 
-    // Before the first chunk is audible the mouth stays closed.
     context.currentTime = 0.01
-    expect(player.shape().openness).toBe(0)
-
-    // Half a second into the utterance the rounded shape must show.
-    context.currentTime = 0.56
-    const shape = player.shape()
-    expect(shape.viseme).toBe('round')
-    expect(shape.openness).toBeGreaterThan(0.1)
-    expect(shape.width).toBeLessThan(0)
-    player.stop()
-  })
-
-  it('only follows the loudness in the envelope mode', async () => {
-    const { PcmStreamPlayer } = await import('../../src/services/audio/pcmStreamPlayer')
-    const player = new PcmStreamPlayer()
-    context.currentTime = 0
-    await player.prepare({ visemeMode: 'envelope' })
-    player.append(roundedVowelPcm(1), SAMPLE_RATE)
+    expect(player.openness()).toBe(0)
 
     context.currentTime = 0.56
-    const shape = player.shape()
-    expect(shape.openness).toBeGreaterThan(0.1)
-    // The envelope model has no lip shape, only a level.
-    expect(shape.viseme).toBe('rest')
-    expect(shape.width).toBe(0)
-    expect(shape.roundness).toBe(0)
+    expect(player.openness()).toBeGreaterThan(0.1)
     player.stop()
   })
 
