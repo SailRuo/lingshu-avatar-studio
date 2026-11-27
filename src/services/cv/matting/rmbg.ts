@@ -1,9 +1,5 @@
-import * as ort from 'onnxruntime-web/wasm'
-// Let Vite emit and hash the runtime assets. Pointing onnxruntime at these URLs
-// avoids shipping a second, identical copy of the 14 MB wasm from public/.
-import ortMjsUrl from 'onnxruntime-web/ort-wasm-simd-threaded.mjs?url'
-import ortWasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url'
 import type { Mask } from '../masks'
+import { createSession, ort } from '../ort'
 import { getModelInfo, loadModelBlob, type StoredModelInfo } from '../../storage/modelRepo'
 import {
   alphaToMask,
@@ -13,23 +9,6 @@ import {
   type RgbaImage,
 } from './preprocess'
 import { RMBG_1_4, type MattingModelSpec } from './spec'
-
-const ORT_WASM_PATHS = {
-  mjs: ortMjsUrl,
-  wasm: ortWasmUrl,
-}
-
-let envReady = false
-
-function ensureOrtEnv(): void {
-  if (envReady) return
-  ort.env.wasm.wasmPaths = ORT_WASM_PATHS
-  // WKWebView does not expose SharedArrayBuffer without cross-origin
-  // isolation, so a single thread is the portable choice.
-  ort.env.wasm.numThreads = 1
-  ort.env.wasm.proxy = false
-  envReady = true
-}
 
 function sessionKey(info: StoredModelInfo): string {
   return `${info.id}:${info.size}:${info.importedAt}`
@@ -50,14 +29,7 @@ async function getSession(
   if (cachedSession?.key === key) return cachedSession.promise
   const blob = await loadModelBlob(spec.id)
   if (!blob) return null
-  ensureOrtEnv()
-  const promise = (async () => {
-    const bytes = new Uint8Array(await blob.arrayBuffer())
-    return ort.InferenceSession.create(bytes, {
-      executionProviders: ['wasm'],
-      graphOptimizationLevel: 'all',
-    })
-  })()
+  const promise = (async () => createSession(new Uint8Array(await blob.arrayBuffer())))()
   cachedSession = { key, promise }
   // A failed creation must not poison the cache: the user may re-import a
   // different file after seeing the error.

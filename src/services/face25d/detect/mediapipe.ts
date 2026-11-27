@@ -77,7 +77,7 @@ function eyeFrom(landmarks: Point[], ringIndices: number[]): EyeShape {
   return { opening: shrinkRing(smoothRing(ring), 0.6), iris: ellipse }
 }
 
-function browFrom(landmarks: Point[], indices: number[]): Ellipse {
+export function browFrom(landmarks: Point[], indices: number[]): Ellipse {
   const pts = indices.map((i) => landmarks[i])
   const xs = pts.map((p) => p.x)
   const ys = pts.map((p) => p.y)

@@ -6,6 +6,8 @@ const root = path.resolve(import.meta.dirname, '..')
 const required = [
   'public/models/face_landmarker.task',
   'public/models/selfie_multiclass_256x256.tflite',
+  'public/models/anime-face.onnx',
+  'public/models/anime-landmarks.onnx',
   'public/mediapipe/wasm',
 ]
 

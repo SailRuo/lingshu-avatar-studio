@@ -223,7 +223,7 @@ export interface RefineReport {
   changed: string[]
 }
 
-/** Turns ten rough clicks into a fitted face: irises on the dark blobs, corners on the mouth line. */
+/** Fits rough drawn-face shapes, from clicks or the anime model: irises on the dark blobs, corners on the mouth line. */
 export function refineClickedShapes(img: Pixels, shapes: FaceShapes): RefineReport {
   const changed: string[] = []
   const eyes = shapes.eyes.map((eye) => {

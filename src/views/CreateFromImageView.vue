@@ -17,6 +17,7 @@ import { buildFaceRecord, canvasToPng, faceThumbnail } from '../services/face25d
 import { userMessageForError } from '../services/providers/http'
 import { openTrack, sampleTrack } from '../services/audio/openTrack'
 import { detectFaceShapes } from '../services/face25d/detect/mediapipe'
+import { detectAnimeShapes } from '../services/face25d/detect/anime'
 import { closedEyesFromUpload, generateClosedEyes, proceduralClosedEyes } from '../services/face25d/closedEyes'
 import {
   applyForeground,
@@ -195,19 +196,56 @@ async function loadImage(file: Blob): Promise<void> {
     bottomY.value = foregroundBottom(result)
     step.value = 2
     busy.value = '正在识别五官…'
-    const detected = await detectFaceShapes(canvas)
-    if (detected && detected.confidence >= 0.6) {
-      isPhoto.value = true
-      shapes.value = { eyes: detected.eyes, brows: detected.brows, mouth: detected.mouth }
-      note.value = `${cutNote}已自动找到五官，请放大检查一下，再看右边预览里眼睛跟随鼠标是否自然。`
-    } else {
-      note.value = `${cutNote}没有自动认出五官（二次元角色常见），请按提示点 10 下。`
+    const found = await findFaceShapes(canvas)
+    if (found.shapes) {
+      isPhoto.value = found.photo
+      shapes.value = found.shapes
     }
+    note.value = `${cutNote}${found.note}`
   } catch (err) {
     note.value = err instanceof Error ? err.message : '图片读取失败'
   } finally {
     busy.value = ''
   }
+}
+
+interface FoundShapes {
+  shapes: FaceShapes | null
+  photo: boolean
+  note: string
+}
+
+/**
+ * Both models look at the picture. Drawn eyes go to the anime model, whose
+ * lids follow the drawing; a real face goes to MediaPipe. The anime result
+ * then gets the iris and mouth-line fit.
+ */
+async function findFaceShapes(canvas: HTMLCanvasElement): Promise<FoundShapes> {
+  let animeError = ''
+  const [real, drawn] = await Promise.all([
+    detectFaceShapes(canvas),
+    detectAnimeShapes(canvas).catch((err: unknown) => {
+      animeError = err instanceof Error ? err.message : String(err)
+      return null
+    }),
+  ])
+  if (real && real.confidence >= 0.6 && !drawn?.drawnEyes) {
+    return {
+      shapes: { eyes: real.eyes, brows: real.brows, mouth: real.mouth },
+      photo: true,
+      note: '已自动找到五官，请放大检查一下，再看右边预览里眼睛跟随鼠标是否自然。',
+    }
+  }
+  if (!drawn) {
+    const why = animeError ? `二次元五官模型没能运行（${animeError}）` : '没有认出脸'
+    return { shapes: null, photo: false, note: `${why}，请按提示点 10 下。` }
+  }
+  const rough: FaceShapes = { eyes: drawn.eyes, brows: drawn.brows, mouth: drawn.mouth }
+  const { shapes: fitted, changed } = workPixels.value
+    ? refineClickedShapes(workPixels.value, rough)
+    : { shapes: rough, changed: [] }
+  const check = drawn.confidence >= 0.6 ? '放大检查一下，有偏差就拖动修正。' : '有几处不太确定，请仔细检查，不对就拖动修正。'
+  return { shapes: fitted, photo: false, note: ['已用二次元五官模型找到眼睛和嘴', ...changed].join('，') + `。${check}` }
 }
 
 async function onGenerated(image: Blob, spec: CharacterSpec): Promise<void> {
@@ -348,13 +386,15 @@ function restartClicks(): void {
 async function redetect(): Promise<void> {
   if (!source.value) return
   busy.value = '正在识别五官…'
-  const detected = await detectFaceShapes(source.value)
-  busy.value = ''
-  if (detected) {
-    onShapes({ eyes: detected.eyes, brows: detected.brows, mouth: detected.mouth })
-    note.value = detected.confidence >= 0.6 ? '已重新识别。' : '识别结果不太可靠，请仔细检查或改用点选。'
-  } else {
-    note.value = '没有认出人脸，请用点选。'
+  try {
+    const found = await findFaceShapes(source.value)
+    if (found.shapes) {
+      isPhoto.value = found.photo
+      onShapes(found.shapes)
+    }
+    note.value = found.note
+  } finally {
+    busy.value = ''
   }
 }
 

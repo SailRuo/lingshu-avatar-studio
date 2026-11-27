@@ -24,6 +24,16 @@ const models = [
     url: 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite',
     note: 'MediaPipe Selfie Segmenter fallback (Apache-2.0)',
   },
+  {
+    file: 'anime-face.onnx',
+    url: 'https://huggingface.co/deepghs/anime_face_detection/resolve/main/face_detect_v1.4_n/model.onnx',
+    note: 'deepghs anime face detection, face_detect_v1.4_n (MIT)',
+  },
+  {
+    file: 'anime-landmarks.onnx',
+    url: 'https://storage.googleapis.com/ailia-models/anime-face-detector/anime-face_hrnetv2.onnx',
+    note: 'hysts/anime-face-detector HRNetV2 28-point landmarks (MIT), ONNX export by ailia',
+  },
 ]
 
 async function sha256(file) {
