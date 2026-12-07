@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ArrowRight, Check, ImageUp, LoaderCircle, Music, Play, RotateCcw, Save, Square, Wand2 } from 'lucide-vue-next'
 import BaseButton from '../components/ui/BaseButton.vue'
@@ -14,19 +14,22 @@ import { useCharacterStore } from '../stores/useCharacterStore'
 import { useUiStore } from '../stores/useUiStore'
 import { defaultPersona } from '../services/agent/persona'
 import { buildFaceRecord, canvasToPng, faceThumbnail } from '../services/face25d/pack'
+import { editImage } from '../services/providers/image'
+import { editSizeForProvider } from '../services/providers/imageSizes'
 import { userMessageForError } from '../services/providers/http'
-import { openTrack, sampleTrack } from '../services/audio/openTrack'
+import {
+  clearCreateDraft,
+  hairMemberFromArray,
+  hairMemberToArray,
+  loadCreateDraft,
+  saveCreateDraft,
+  type CreateImageDraft,
+} from '../services/storage/createDraft'
+import { openTrack, sampleTrack, shapeTrack } from '../services/audio/openTrack'
 import { detectFaceShapes } from '../services/face25d/detect/mediapipe'
 import { detectAnimeShapes } from '../services/face25d/detect/anime'
 import { closedEyesFromUpload, generateClosedEyes, proceduralClosedEyes } from '../services/face25d/closedEyes'
-import {
-  applyForeground,
-  findForeground,
-  findHair,
-  foregroundBottom,
-  hasTransparency,
-  loadWorkImage,
-} from '../services/face25d/prepare'
+import { findHair, foregroundBottom, loadWorkImage } from '../services/face25d/prepare'
 import { deriveRig, parseFaceRig, type FaceShapes } from '../services/face25d/rig'
 import { refineClickedShapes } from '../services/face25d/detect/animeFit'
 import { autoMouthColors } from '../services/face25d/derive/colors'
@@ -37,7 +40,7 @@ import type { ExpressionId } from '../services/face25d/runtime/expressions'
 
 type Step = 1 | 2 | 3 | 4 | 5
 type ClosedSource = 'generated' | 'procedural' | 'uploaded' | 'sample'
-type EditTab = 'face' | 'hair' | 'colors'
+type EditTab = 'face' | 'hair' | 'colors' | 'image'
 
 const providers = useProviderStore()
 const characters = useCharacterStore()
@@ -64,7 +67,6 @@ const pickMode = ref<'upload' | 'text'>('upload')
 const rebuilding = shallowRef<CharacterRecord | null>(null)
 const busy = ref('')
 const note = ref('')
-const cutBackground = ref(true)
 const background = ref(BACKGROUNDS[0].css)
 
 const source = shallowRef<HTMLCanvasElement | null>(null)
@@ -81,6 +83,9 @@ const bottomY = ref<number | null>(null)
 const hairMember = shallowRef<HairMembership | null>(null)
 const hairNote = ref('')
 const colorOverrides = ref<Partial<MouthColors>>({})
+/** Eye white picked from the picture, `rgb(r, g, b)`. Null keeps the estimate. */
+const sclera = ref<string | null>(null)
+const pickingSclera = ref(false)
 
 const closed = shallowRef<HTMLCanvasElement | null>(null)
 const closedSource = ref<ClosedSource | null>(null)
@@ -89,7 +94,68 @@ const closedNote = ref('')
 const closedUrl = ref('')
 
 const previewOpen = ref(0)
+const previewZoom = ref(1)
+const previewPan = ref({ x: 0, y: 0 })
+const previewPanning = ref(false)
+const previewPanLast = ref<{ x: number; y: number } | null>(null)
+const previewStageEl = ref<HTMLElement | null>(null)
 const stage = ref<InstanceType<typeof FaceStage> | null>(null)
+
+function resetPreviewView(): void {
+  previewZoom.value = 1
+  previewPan.value = { x: 0, y: 0 }
+}
+
+function onPreviewWheel(event: WheelEvent): void {
+  if (!rig.value) return
+  const el = previewStageEl.value
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  const mx = event.clientX - rect.left
+  const my = event.clientY - rect.top
+  const prev = previewZoom.value
+  const next = Math.min(4, Math.max(1, prev * (event.deltaY > 0 ? 1 / 1.12 : 1.12)))
+  if (next === prev) return
+  // Keep the point under the cursor still while zooming.
+  const cx = (mx - previewPan.value.x) / prev
+  const cy = (my - previewPan.value.y) / prev
+  previewZoom.value = next
+  if (next <= 1) {
+    previewPan.value = { x: 0, y: 0 }
+    return
+  }
+  previewPan.value = {
+    x: mx - cx * next,
+    y: my - cy * next,
+  }
+}
+
+function onPreviewPointerDown(event: PointerEvent): void {
+  if (previewZoom.value <= 1 || event.button !== 0) return
+  previewPanning.value = true
+  previewPanLast.value = { x: event.clientX, y: event.clientY }
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+}
+
+function onPreviewPointerMove(event: PointerEvent): void {
+  if (!previewPanning.value || !previewPanLast.value) return
+  previewPan.value = {
+    x: previewPan.value.x + (event.clientX - previewPanLast.value.x),
+    y: previewPan.value.y + (event.clientY - previewPanLast.value.y),
+  }
+  previewPanLast.value = { x: event.clientX, y: event.clientY }
+}
+
+function onPreviewPointerUp(event: PointerEvent): void {
+  if (!previewPanning.value) return
+  previewPanning.value = false
+  previewPanLast.value = null
+  try {
+    ;(event.currentTarget as HTMLElement).releasePointerCapture(event.pointerId)
+  } catch {
+    /* already released */
+  }
+}
 const fileInput = ref<HTMLInputElement | null>(null)
 const closedInput = ref<HTMLInputElement | null>(null)
 const audioInput = ref<HTMLInputElement | null>(null)
@@ -123,12 +189,36 @@ const rig = computed<FaceRig | null>(() => {
       bottomY: bottomY.value ?? base.body.bottomY,
     },
     mouth: { ...base.mouth, colors: { ...base.mouth.colors, ...colorOverrides.value } },
+    sclera: sclera.value ?? undefined,
   }
   if (hairMember.value) next.hairWeights = weightsFromMembership(next, hairMember.value)
   return next
 })
 const eyesKey = computed(() => JSON.stringify(shapes.value?.eyes ?? null))
 const closedStale = computed(() => Boolean(closed.value) && closedSource.value !== 'uploaded' && closedFor.value !== eyesKey.value)
+
+/** A picture the image model made from the uploaded one, waiting to be adopted. */
+const editedCanvas = shallowRef<HTMLCanvasElement | null>(null)
+const editedUrl = ref('')
+/** Free-form instruction for the image model; the buttons below only fill it. */
+const editPrompt = ref('')
+
+/** The image provider that can repaint a picture, when one is configured. */
+const imageEditor = computed(() => {
+  const provider = providers.roleProvider('image')
+  return provider && providers.isRoleReady('image') && provider.supportsEdit ? provider : undefined
+})
+
+const RESTYLE_PROMPTS: Record<'anime' | 'retouch', string> = {
+  anime:
+    'Redraw this picture as a 2.5D anime key visual of the same character: same face, pose, outfit, hairstyle and framing, clean cel shading, crisp line art, soft even lighting, plain light background. ' +
+    'Do not add or remove characters or props. ' +
+    '把这张图重画成同一角色的二次元立绘：脸、姿势、服装、发型和构图保持一致，干净的赛璐璐上色、清晰的线稿、柔和均匀的光，浅色干净背景；不要增加或删除角色与道具。',
+  retouch:
+    'Keep the character, the art style and the framing exactly the same. Only tidy the picture: remove clutter and stains in the background, repair small blemishes, fill in parts cut off at the edges. ' +
+    'Do not change the face. ' +
+    '人物、画风和构图完全不变，只做清理：去掉背景里的杂物和污渍、修补小瑕疵、把被边缘裁掉的部位补全，脸保持原样。',
+}
 
 function setWork(canvas: HTMLCanvasElement): void {
   work.value = canvas
@@ -155,12 +245,17 @@ function resetCharacter(): void {
   hairMember.value = null
   hairNote.value = ''
   colorOverrides.value = {}
+  sclera.value = null
+  pickingSclera.value = false
   closed.value = null
   closedSource.value = null
   closedFor.value = ''
   closedUrl.value = ''
   closedNote.value = ''
   note.value = ''
+  editedCanvas.value = null
+  editedUrl.value = ''
+  editPrompt.value = ''
 }
 
 async function pickFile(event: Event): Promise<void> {
@@ -176,24 +271,14 @@ async function onDrop(event: DragEvent): Promise<void> {
 
 async function loadImage(file: Blob): Promise<void> {
   resetCharacter()
+  await clearCreateDraft()
+  draftHint.value = ''
   busy.value = '正在读取图片…'
   try {
     const canvas = await loadWorkImage(file)
     source.value = canvas
-    let cutNote = ''
-    let result = canvas
-    if (cutBackground.value && !hasTransparency(canvas)) {
-      busy.value = '正在去掉背景…'
-      const found = await findForeground(canvas)
-      if (found) {
-        result = applyForeground(canvas, found.mask)
-        cutNote = `已用「${found.method}」去掉背景。`
-      } else {
-        cutNote = '没能去掉背景，先保留原图背景。'
-      }
-    }
-    setWork(result)
-    bottomY.value = foregroundBottom(result)
+    setWork(canvas)
+    bottomY.value = foregroundBottom(canvas)
     step.value = 2
     busy.value = '正在识别五官…'
     const found = await findFaceShapes(canvas)
@@ -201,7 +286,7 @@ async function loadImage(file: Blob): Promise<void> {
       isPhoto.value = found.photo
       shapes.value = found.shapes
     }
-    note.value = `${cutNote}${found.note}`
+    note.value = found.note
   } catch (err) {
     note.value = err instanceof Error ? err.message : '图片读取失败'
   } finally {
@@ -266,13 +351,140 @@ async function startRebuild(id: string): Promise<void> {
   note.value = `正在重做「${found.name}」，保存后会替换旧版，人设保留。${note.value}`
 }
 
+const wizardCardEl = ref<HTMLElement | null>(null)
+const previewEl = ref<HTMLElement | null>(null)
+let panelResize: ResizeObserver | null = null
+
+function syncWizardHeight(): void {
+  const card = wizardCardEl.value
+  const preview = previewEl.value
+  if (!card || !preview) return
+  if (window.matchMedia('(max-width: 960px)').matches) {
+    card.style.height = ''
+    card.style.overflow = ''
+    return
+  }
+  card.style.height = `${Math.round(preview.getBoundingClientRect().height)}px`
+  card.style.overflow = 'hidden'
+}
+
+const draftSaving = ref(false)
+const draftHint = ref('')
+
+async function saveDraft(): Promise<void> {
+  if (!work.value || step.value < 2 || draftSaving.value) return
+  draftSaving.value = true
+  try {
+    const workBlob = await canvasToPng(work.value)
+    const sourceBlob =
+      source.value && source.value !== work.value ? await canvasToPng(source.value) : undefined
+    const closedBlob = closed.value ? await canvasToPng(closed.value) : undefined
+    const draft: CreateImageDraft = {
+      savedAt: Date.now(),
+      step: step.value,
+      shapes: shapes.value,
+      neckY: neckY.value,
+      bottomY: bottomY.value,
+      hairMember: hairMemberToArray(hairMember.value),
+      colorOverrides: { ...colorOverrides.value },
+      isPhoto: isPhoto.value,
+      editTab: editTab.value,
+      name: name.value,
+      description: description.value,
+      greeting: greeting.value,
+      closedSource: closedSource.value,
+      closedFor: closedFor.value,
+      background: background.value,
+      note: note.value,
+      rebuildingId: rebuilding.value?.id,
+      work: workBlob,
+      source: sourceBlob,
+      closed: closedBlob,
+      tunedRig: tunedRig.value ?? undefined,
+    }
+    await saveCreateDraft(draft)
+    draftHint.value = '草稿已保存，下次打开创建页可以继续。'
+    ui.notify('草稿已保存', 'success')
+  } catch (err) {
+    ui.notify(userMessageForError(err), 'error')
+  } finally {
+    draftSaving.value = false
+  }
+}
+
+async function restoreDraft(draft: CreateImageDraft): Promise<void> {
+  busy.value = '正在恢复草稿…'
+  try {
+    resetCharacter()
+    const workCanvas = await loadWorkImage(draft.work)
+    source.value = draft.source ? await loadWorkImage(draft.source) : workCanvas
+    setWork(workCanvas)
+    shapes.value = draft.shapes
+    tunedRig.value = draft.tunedRig ?? null
+    neckY.value = draft.neckY
+    bottomY.value = draft.bottomY
+    hairMember.value = hairMemberFromArray(draft.hairMember)
+    colorOverrides.value = { ...draft.colorOverrides }
+    isPhoto.value = draft.isPhoto
+    editTab.value = draft.editTab
+    name.value = draft.name
+    description.value = draft.description
+    greeting.value = draft.greeting
+    background.value = draft.background
+    note.value = draft.note || '已恢复上次的草稿。'
+    if (draft.closed && draft.closedSource) {
+      setClosed(await loadWorkImage(draft.closed), draft.closedSource)
+      closedFor.value = draft.closedFor
+    }
+    if (draft.rebuildingId) {
+      const found = await characters.get(draft.rebuildingId)
+      rebuilding.value = found && !isFaceRecord(found) ? found : null
+    }
+    step.value = draft.step >= 2 ? draft.step : 2
+    draftHint.value = `草稿恢复于 ${new Date(draft.savedAt).toLocaleString()}`
+  } catch (err) {
+    note.value = `恢复草稿失败：${userMessageForError(err)}`
+  } finally {
+    busy.value = ''
+    void nextTick(syncWizardHeight)
+  }
+}
+
+async function discardDraft(): Promise<void> {
+  await clearCreateDraft()
+  draftHint.value = ''
+  ui.notify('草稿已清除', 'success')
+}
+
 onMounted(() => {
   const from = route.query.from
   if (typeof from === 'string' && from) void startRebuild(from)
+  else {
+    void loadCreateDraft().then((draft) => {
+      if (!draft || step.value > 1 || work.value) return
+      draftHint.value = `有未完成的草稿（${new Date(draft.savedAt).toLocaleString()}）`
+      void restoreDraft(draft)
+    })
+  }
+  panelResize = new ResizeObserver(() => syncWizardHeight())
+  if (previewEl.value) panelResize.observe(previewEl.value)
+  window.addEventListener('resize', syncWizardHeight)
+  void nextTick(syncWizardHeight)
 })
+
+watch([step, editTab, () => work.value?.width, () => work.value?.height, rig], () => {
+  void nextTick(syncWizardHeight)
+})
+
+watch(
+  () => work.value,
+  () => resetPreviewView(),
+)
 
 async function loadSample(): Promise<void> {
   resetCharacter()
+  await clearCreateDraft()
+  draftHint.value = ''
   busy.value = '正在载入示例…'
   try {
     const [rest, restClosed, rigJson] = await Promise.all([
@@ -281,13 +493,8 @@ async function loadSample(): Promise<void> {
       fetch('/watermelon/rig.json').then((r) => r.json()),
     ])
     const tuned = parseFaceRig(rigJson)
-    let [open, shut] = await Promise.all([loadWorkImage(rest, tuned.width), loadWorkImage(restClosed, tuned.width)])
+    const [open, shut] = await Promise.all([loadWorkImage(rest, tuned.width), loadWorkImage(restClosed, tuned.width)])
     source.value = open
-    const found = cutBackground.value ? await findForeground(open) : null
-    if (found) {
-      open = applyForeground(open, found.mask)
-      shut = applyForeground(shut, found.mask)
-    }
     setWork(open)
     tunedRig.value = tuned
     shapes.value = {
@@ -373,6 +580,27 @@ function setColor(key: keyof MouthColors, event: Event): void {
   if (rgb) colorOverrides.value = { ...colorOverrides.value, [key]: `rgb(${rgb.join(', ')})` }
 }
 
+function scleraHex(): string {
+  const rgb = parseRgb(sclera.value ?? '') ?? [236, 236, 236]
+  return `#${rgb.map((v) => v.toString(16).padStart(2, '0')).join('')}`
+}
+
+function setSclera(event: Event): void {
+  const rgb = parseRgb((event.target as HTMLInputElement).value)
+  if (rgb) sclera.value = `rgb(${rgb.join(', ')})`
+}
+
+function sampleSclera(point: { x: number; y: number }): void {
+  const pixels = workPixels.value
+  if (!pixels) return
+  const x = Math.min(pixels.width - 1, Math.max(0, Math.round(point.x)))
+  const y = Math.min(pixels.height - 1, Math.max(0, Math.round(point.y)))
+  const o = (y * pixels.width + x) * 4
+  const rgb = [pixels.data[o], pixels.data[o + 1], pixels.data[o + 2]]
+  sclera.value = `rgb(${rgb.join(', ')})`
+  pickingSclera.value = false
+}
+
 watch(editTab, (tab) => {
   if (tab === 'hair' && !hairMember.value) void detectHair()
   if (tab === 'colors') previewOpen.value = 0.7
@@ -398,20 +626,116 @@ async function redetect(): Promise<void> {
   }
 }
 
+/**
+ * Turns, crops or restyles the picture itself, then re-runs the whole setup:
+ * the image is the ground truth for every later step, so it has to be redone.
+ */
+async function applyPicture(canvas: HTMLCanvasElement, noteAfter = ''): Promise<void> {
+  await loadImage(await canvasToPng(canvas))
+  if (noteAfter) note.value = `${noteAfter}${note.value}`
+}
+
+async function rotatePicture(degrees: 90 | -90): Promise<void> {
+  const canvas = work.value
+  if (!canvas || busy.value) return
+  const out = document.createElement('canvas')
+  out.width = canvas.height
+  out.height = canvas.width
+  const ctx = out.getContext('2d')!
+  ctx.translate(out.width / 2, out.height / 2)
+  ctx.rotate((degrees * Math.PI) / 180)
+  ctx.drawImage(canvas, -canvas.width / 2, -canvas.height / 2)
+  await applyPicture(out, degrees > 0 ? '已把图向右转了 90°。' : '已把图向左转了 90°。')
+}
+
+async function cropPicture(aspect: '3:4' | '1:1'): Promise<void> {
+  const canvas = work.value
+  if (!canvas || busy.value) return
+  const ratio = aspect === '3:4' ? 3 / 4 : 1
+  let w = canvas.width
+  let h = canvas.height
+  if (w / h > ratio) w = h * ratio
+  else h = w / ratio
+  // Centre on the face, so a portrait crop does not slice through the head.
+  const body = rig.value?.body
+  const cx = body ? body.centerX : canvas.width / 2
+  const cy = body ? body.neckY - 0.55 * body.faceScale : canvas.height / 2
+  const x = Math.round(Math.min(Math.max(0, cx - w / 2), canvas.width - w))
+  const y = Math.round(Math.min(Math.max(0, cy - h / 2), canvas.height - h))
+  const out = document.createElement('canvas')
+  out.width = Math.round(w)
+  out.height = Math.round(h)
+  out.getContext('2d')!.drawImage(canvas, x, y, out.width, out.height, 0, 0, out.width, out.height)
+  await applyPicture(out, `已裁成 ${aspect}。`)
+}
+
+function fillPrompt(kind: 'anime' | 'retouch'): void {
+  editPrompt.value = RESTYLE_PROMPTS[kind]
+}
+
+async function restylePicture(): Promise<void> {
+  const canvas = source.value ?? work.value
+  const provider = imageEditor.value
+  const prompt = editPrompt.value.trim()
+  if (!canvas || !provider || busy.value || !prompt) return
+  const apiKey = (await providers.getKey(provider.id)) ?? ''
+  if (!apiKey) {
+    ui.notify('图像服务商还没有可用的 Key。', 'error')
+    return
+  }
+  editedCanvas.value = null
+  editedUrl.value = ''
+  busy.value = '正在按你的描述修改图片（通常 20～60 秒）…'
+  try {
+    const target = editSizeForProvider(provider, canvas.width, canvas.height)
+    const result = await editImage({
+      provider,
+      apiKey,
+      modelOverride: providers.roleModel('image') || undefined,
+      prompt,
+      size: target.size,
+      image: await canvasToPng(canvas),
+      promptExtend: false,
+    })
+    const edited = await loadWorkImage(result.blob)
+    editedCanvas.value = edited
+    editedUrl.value = edited.toDataURL('image/png')
+    note.value = '结果在下方：确认没问题再「采用这张」，采用后会重新识别五官。'
+  } catch (err) {
+    ui.notify(userMessageForError(err), 'error', 6000)
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function adoptPicture(): Promise<void> {
+  const canvas = editedCanvas.value
+  if (!canvas || busy.value) return
+  editedCanvas.value = null
+  editedUrl.value = ''
+  await applyPicture(canvas, '已换成 AI 重绘的图。')
+}
+
+function discardPicture(): void {
+  editedCanvas.value = null
+  editedUrl.value = ''
+  note.value = ''
+}
+
 async function goClosedEyes(): Promise<void> {
-  if (!rig.value || !work.value) return
+  if (!rig.value || !work.value || busy.value) return
   step.value = 3
   if (!tunedRig.value && !hairMember.value) await detectHair()
   if (!closed.value || closedStale.value) await makeClosedEyes()
 }
-
 async function makeClosedEyes(): Promise<void> {
   const canvas = work.value
   const eyes = shapes.value?.eyes
+  const brows = shapes.value?.brows
   if (!canvas || !eyes) return
   const provider = providers.roleProvider('image')
   if (!provider || !providers.isRoleReady('image') || !provider.supportsEdit) {
-    setClosed(proceduralClosedEyes(canvas, eyes), 'procedural')
+    setClosed(proceduralClosedEyes(canvas, eyes, brows), 'procedural')
     closedNote.value = '没有可用的图像编辑服务商，先用程序画的闭眼。配好服务商后可以点「重新生成」。'
     return
   }
@@ -424,6 +748,7 @@ async function makeClosedEyes(): Promise<void> {
     const result = await generateClosedEyes({
       rest: canvas,
       eyes,
+      brows,
       provider,
       apiKey,
       model: providers.roleModel('image') || undefined,
@@ -436,7 +761,7 @@ async function makeClosedEyes(): Promise<void> {
     closedNote.value = '闭眼图已生成，只替换了眼睛区域。'
   } catch (err) {
     if (abort?.signal.aborted) return
-    setClosed(proceduralClosedEyes(canvas, eyes), 'procedural')
+    setClosed(proceduralClosedEyes(canvas, eyes, brows), 'procedural')
     closedNote.value = `生成没成功（${userMessageForError(err)}），已改用程序画的闭眼，可以重试。`
   } finally {
     busy.value = ''
@@ -446,7 +771,7 @@ async function makeClosedEyes(): Promise<void> {
 function useProcedural(): void {
   if (!work.value || !shapes.value) return
   abort?.abort()
-  setClosed(proceduralClosedEyes(work.value, shapes.value.eyes), 'procedural')
+  setClosed(proceduralClosedEyes(work.value, shapes.value.eyes, shapes.value.brows), 'procedural')
   closedNote.value = '已改用程序画的闭眼。'
 }
 
@@ -459,12 +784,21 @@ async function pickClosed(event: Event): Promise<void> {
 }
 
 function blinkNow(): void {
+  eyesHeld.value = false
+  stage.value?.runtime?.setBlinkHold(null)
   stage.value?.runtime?.blink()
+}
+
+const eyesHeld = ref(false)
+function toggleEyesHeld(): void {
+  eyesHeld.value = !eyesHeld.value
+  stage.value?.runtime?.setBlinkHold(eyesHeld.value ? 1 : null)
 }
 
 // Audio
 const audio = shallowRef<HTMLAudioElement | null>(null)
 const track = shallowRef<Float32Array | null>(null)
+const vowelTrack = shallowRef<Float32Array | null>(null)
 const audioName = ref('')
 const playing = ref(false)
 let audioUrl = ''
@@ -476,7 +810,9 @@ async function loadAudio(blob: Blob, name: string): Promise<void> {
     const ctx = new AudioContext()
     const decoded = await ctx.decodeAudioData(await blob.arrayBuffer())
     void ctx.close()
-    track.value = openTrack(decoded.getChannelData(0), decoded.sampleRate)
+    const mono = decoded.getChannelData(0)
+    track.value = openTrack(mono, decoded.sampleRate)
+    vowelTrack.value = shapeTrack(mono, decoded.sampleRate)
     if (audioUrl) URL.revokeObjectURL(audioUrl)
     audioUrl = URL.createObjectURL(blob)
     const el = new Audio(audioUrl)
@@ -511,7 +847,10 @@ async function play(): Promise<void> {
   el.currentTime = 0
   await el.play()
   playing.value = true
-  runtime.setMouthSource(() => (playing.value && track.value ? sampleTrack(track.value, el.currentTime) : 0))
+  runtime.setMouthSource(
+    () => (playing.value && track.value ? sampleTrack(track.value, el.currentTime) : 0),
+    () => (playing.value && vowelTrack.value ? sampleTrack(vowelTrack.value, el.currentTime) : 0),
+  )
 }
 
 function stopAudio(): void {
@@ -566,12 +905,13 @@ async function save(): Promise<void> {
       },
     )
     const imageProvider = closedSource.value === 'generated' ? providers.roleProvider('image') : undefined
-    const [rest, restClosed, original, thumbnail] = await Promise.all([
-      canvasToPng(work.value),
-      canvasToPng(closed.value),
-      source.value && source.value !== work.value ? canvasToPng(source.value) : Promise.resolve(undefined),
-      canvasToPng(faceThumbnail(work.value, current)),
-    ])
+    // Encoded one at a time: WebKit can answer a concurrent PNG encode with an
+    // empty blob, which used to be stored as a thumbnail with no bytes.
+    const rest = await canvasToPng(work.value)
+    const restClosed = await canvasToPng(closed.value)
+    const original =
+      source.value && source.value !== work.value ? await canvasToPng(source.value) : undefined
+    const thumbnail = await canvasToPng(faceThumbnail(work.value, current))
     const record = buildFaceRecord({
       name: characterName,
       rig: current,
@@ -586,6 +926,8 @@ async function save(): Promise<void> {
       replaces: rebuilding.value ? { id: rebuilding.value.id, createdAt: rebuilding.value.createdAt } : undefined,
     })
     await characters.save(record)
+    await clearCreateDraft()
+    draftHint.value = ''
     ui.notify('角色已保存', 'success')
     await router.push({ name: 'face-character', params: { id: record.id } })
   } catch (err) {
@@ -600,6 +942,9 @@ onBeforeUnmount(() => {
   stopAudio()
   window.clearTimeout(lookTimer)
   if (audioUrl) URL.revokeObjectURL(audioUrl)
+  panelResize?.disconnect()
+  panelResize = null
+  window.removeEventListener('resize', syncWizardHeight)
 })
 </script>
 
@@ -610,35 +955,51 @@ onBeforeUnmount(() => {
         <p class="av-kicker">Image to avatar</p>
         <h1 class="create-title av-title">从一张图做数字人</h1>
         <p class="create-sub">选图 → 确认五官 → 生成闭眼图 → 用音频试说话 → 保存后就能聊天</p>
+        <p v-if="draftHint" class="draft-hint">
+          {{ draftHint }}
+          <button type="button" class="draft-link" @click="discardDraft">清除草稿</button>
+        </p>
       </div>
-      <RouterLink to="/" class="back-link"><ArrowLeft :size="14" /> 返回工作室</RouterLink>
+      <div class="create-head-actions">
+        <BaseButton
+          v-if="step >= 2 && work"
+          size="sm"
+          variant="ghost"
+          :loading="draftSaving"
+          :disabled="draftSaving || Boolean(busy)"
+          @click="saveDraft"
+        >
+          保存草稿
+        </BaseButton>
+        <RouterLink to="/" class="back-link"><ArrowLeft :size="14" /> 返回工作室</RouterLink>
+      </div>
     </header>
 
+    <nav class="stepper" aria-label="创建步骤">
+      <button
+        v-for="item in steps"
+        :key="item.id"
+        type="button"
+        class="step"
+        :class="{ 'is-current': step === item.id, 'is-done': step > item.id }"
+        @click="goStep(item.id)"
+      >
+        <span class="step-number">
+          <Check v-if="step > item.id" :size="12" />
+          <template v-else>{{ item.id }}</template>
+        </span>
+        <span class="step-copy">
+          <span class="step-label">{{ item.label }}</span>
+          <span class="step-detail">{{ item.detail }}</span>
+        </span>
+      </button>
+    </nav>
+
     <div class="create-layout">
-      <section class="wizard">
-        <nav class="stepper" aria-label="创建步骤">
-          <button
-            v-for="item in steps"
-            :key="item.id"
-            type="button"
-            class="step"
-            :class="{ 'is-current': step === item.id, 'is-done': step > item.id }"
-            @click="goStep(item.id)"
-          >
-            <span class="step-number">
-              <Check v-if="step > item.id" :size="12" />
-              <template v-else>{{ item.id }}</template>
-            </span>
-            <span class="step-copy">
-              <span class="step-label">{{ item.label }}</span>
-              <span class="step-detail">{{ item.detail }}</span>
-            </span>
-          </button>
-        </nav>
+      <div ref="wizardCardEl" class="wizard-card av-card">
+        <p v-if="busy" class="busy"><LoaderCircle :size="14" class="spin" /> {{ busy }}</p>
 
-        <div class="wizard-card av-card">
-          <p v-if="busy" class="busy"><LoaderCircle :size="14" class="spin" /> {{ busy }}</p>
-
+        <div class="wizard-body">
           <template v-if="step === 1">
             <p v-if="note" class="note">{{ note }}</p>
             <div class="tabs" role="tablist">
@@ -656,20 +1017,37 @@ onBeforeUnmount(() => {
               <span class="drop-hint">正脸、眼睛睁开、嘴巴闭着的半身像效果最好。二次元立绘和真人照片都可以。</span>
               <input ref="fileInput" type="file" accept="image/*" hidden @change="pickFile" />
             </label>
-            <div class="row">
-              <label class="check">
-                <input v-model="cutBackground" type="checkbox" />
-                去掉背景（头动时背景不会被拉扯）
-              </label>
-              <BaseButton size="sm" variant="ghost" @click="loadSample">用示例角色：抱西瓜</BaseButton>
-            </div>
           </template>
 
           <template v-else-if="step === 2 && work">
-            <div v-if="shapes" class="tabs" role="tablist">
-              <button type="button" :class="{ 'is-on': editTab === 'face' }" @click="editTab = 'face'">五官</button>
-              <button type="button" :class="{ 'is-on': editTab === 'hair' }" @click="editTab = 'hair'">头发</button>
-              <button type="button" :class="{ 'is-on': editTab === 'colors' }" @click="editTab = 'colors'">嘴色</button>
+            <div class="tabs" role="tablist">
+              <button
+                type="button"
+                :class="{ 'is-on': editTab === 'face' }"
+                :disabled="!shapes"
+                @click="editTab = 'face'"
+              >
+                五官
+              </button>
+              <button
+                type="button"
+                :class="{ 'is-on': editTab === 'hair' }"
+                :disabled="!shapes"
+                @click="editTab = 'hair'"
+              >
+                头发
+              </button>
+              <button
+                type="button"
+                :class="{ 'is-on': editTab === 'colors' }"
+                :disabled="!shapes"
+                @click="editTab = 'colors'"
+              >
+                嘴色
+              </button>
+              <button type="button" :class="{ 'is-on': editTab === 'image' }" @click="editTab = 'image'">
+                调整图片
+              </button>
             </div>
             <template v-if="editTab === 'hair' && rig">
               <p v-if="hairNote" class="note">{{ hairNote }}</p>
@@ -694,8 +1072,64 @@ onBeforeUnmount(() => {
                 </BaseButton>
               </div>
             </template>
+            <template v-else-if="editTab === 'image'">
+              <p class="note">
+                这里改的是底图本身：旋转、裁剪，或者用文字描述让生图模型修改这张图。改完会重新识别五官，闭眼图也要重新生成。
+              </p>
+              <div class="row-left">
+                <BaseButton size="sm" :disabled="Boolean(busy)" @click="rotatePicture(-90)">左转 90°</BaseButton>
+                <BaseButton size="sm" :disabled="Boolean(busy)" @click="rotatePicture(90)">右转 90°</BaseButton>
+                <BaseButton size="sm" :disabled="Boolean(busy)" @click="cropPicture('3:4')">裁成 3:4</BaseButton>
+                <BaseButton size="sm" :disabled="Boolean(busy)" @click="cropPicture('1:1')">裁成 1:1</BaseButton>
+              </div>
+              <div class="prompt-box">
+                <textarea
+                  v-model="editPrompt"
+                  class="av-textarea prompt-input"
+                  placeholder="描述想怎么改这张图，例如：把背景换成夜晚的街道，外套改成白色卫衣，脸和姿势保持不变…"
+                />
+                <div class="preset-row">
+                  <span class="preset-label">快捷提示</span>
+                  <button type="button" class="preset-chip" @click="fillPrompt('anime')">转成二次元</button>
+                  <button type="button" class="preset-chip" @click="fillPrompt('retouch')">清理 / 补全</button>
+                </div>
+              </div>
+              <div class="row-left">
+                <BaseButton
+                  size="sm"
+                  variant="primary"
+                  :disabled="Boolean(busy) || !imageEditor || !editPrompt.trim()"
+                  @click="restylePicture"
+                >
+                  <template #icon><Wand2 :size="14" /></template>
+                  AI 按描述修改
+                </BaseButton>
+              </div>
+              <p v-if="!imageEditor" class="note">
+                文字修改需要配置支持参考图编辑的图像服务商；现在只有旋转和裁剪可用。
+              </p>
+              <figure v-if="editedUrl" class="edited-picture">
+                <img :src="editedUrl" alt="AI 重画的结果" />
+                <figcaption>AI 结果：采用后会重新识别五官和头发</figcaption>
+                <div class="row-left">
+                  <BaseButton size="sm" variant="primary" @click="adoptPicture">采用这张</BaseButton>
+                  <BaseButton size="sm" variant="ghost" @click="discardPicture">放弃</BaseButton>
+                </div>
+              </figure>
+            </template>
             <template v-else>
               <p v-if="note" class="note">{{ note }}</p>
+              <div v-if="shapes" class="row-left sclera-row">
+                <label class="color-field">
+                  <input type="color" :value="scleraHex()" @input="setSclera" />
+                  <span>眼白</span>
+                </label>
+                <BaseButton size="sm" :variant="pickingSclera ? 'primary' : 'ghost'" @click="pickingSclera = !pickingSclera">
+                  {{ pickingSclera ? '点下面的图取色' : '从原图取色' }}
+                </BaseButton>
+                <BaseButton v-if="sclera" size="sm" variant="ghost" @click="sclera = null">恢复自动</BaseButton>
+              </div>
+              <p v-if="pickingSclera" class="note">在下面的原图上点一眼白，右边预览会马上换成这个颜色。</p>
               <LandmarkEditor
                 :image-url="workUrl"
                 :width="work.width"
@@ -703,27 +1137,12 @@ onBeforeUnmount(() => {
                 :model-value="shapes"
                 :refine="refineClicks"
                 :neck-y="rig?.body.neckY"
+                :picking="pickingSclera"
                 @update:model-value="onShapes"
                 @update:neck-y="neckY = $event"
+                @pick="sampleSclera"
               />
             </template>
-            <div class="row">
-              <div v-if="editTab === 'face'" class="row-left">
-                <BaseButton size="sm" variant="ghost" @click="restartClicks">
-                  <template #icon><RotateCcw :size="14" /></template>
-                  重新点选
-                </BaseButton>
-                <BaseButton size="sm" variant="ghost" @click="redetect">
-                  <template #icon><Wand2 :size="14" /></template>
-                  自动识别
-                </BaseButton>
-              </div>
-              <span v-else />
-              <BaseButton variant="primary" :disabled="!rig" @click="goClosedEyes">
-                下一步：闭眼图
-                <ArrowRight :size="14" />
-              </BaseButton>
-            </div>
           </template>
 
           <template v-else-if="step === 3 && work">
@@ -744,19 +1163,6 @@ onBeforeUnmount(() => {
                   <span v-else-if="closedSource === 'sample'">· 示例自带</span>
                 </figcaption>
               </figure>
-            </div>
-            <div class="row">
-              <div class="row-left">
-                <BaseButton size="sm" variant="ghost" :disabled="Boolean(busy)" @click="makeClosedEyes">重新生成</BaseButton>
-                <BaseButton size="sm" variant="ghost" @click="useProcedural">用程序画的</BaseButton>
-                <BaseButton size="sm" variant="ghost" @click="closedInput?.click()">上传闭眼图</BaseButton>
-                <BaseButton size="sm" variant="ghost" @click="blinkNow">眨一下看看</BaseButton>
-                <input ref="closedInput" type="file" accept="image/*" hidden @change="pickClosed" />
-              </div>
-              <BaseButton variant="primary" :disabled="!closed || Boolean(busy)" @click="step = 4">
-                下一步：试说话
-                <ArrowRight :size="14" />
-              </BaseButton>
             </div>
           </template>
 
@@ -784,12 +1190,6 @@ onBeforeUnmount(() => {
                 停止
               </BaseButton>
             </div>
-            <div class="row row-end">
-              <BaseButton variant="primary" @click="step = 5">
-                下一步：保存
-                <ArrowRight :size="14" />
-              </BaseButton>
-            </div>
           </template>
 
           <template v-else-if="step === 5">
@@ -812,43 +1212,117 @@ onBeforeUnmount(() => {
               <input v-model="greeting" class="av-input" placeholder="不填就用「你好，我是……」" />
             </label>
             <p class="voice-line">{{ ttsSummary }}</p>
-            <div class="row row-end">
-              <BaseButton variant="primary" :loading="saving" :disabled="saving" @click="save">
-                <template #icon><Save :size="14" /></template>
-                保存并开始聊天
-              </BaseButton>
-            </div>
           </template>
         </div>
-      </section>
 
-      <aside class="preview av-card">
-        <div class="preview-head">
-          <span class="av-kicker">Live preview</span>
-          <div class="swatches">
-            <button
-              v-for="bg in BACKGROUNDS"
-              :key="bg.id"
-              type="button"
-              class="swatch"
-              :class="{ 'is-on': background === bg.css }"
-              :style="{ background: bg.css }"
-              :title="bg.label"
-              @click="background = bg.css"
-            />
+        <div class="wizard-foot">
+          <div v-if="step === 1" class="row row-end">
+            <BaseButton size="sm" variant="ghost" @click="loadSample">用示例角色：抱西瓜</BaseButton>
+          </div>
+          <div v-else-if="step === 2 && work" class="row">
+            <div v-if="editTab === 'face'" class="row-left">
+              <BaseButton size="sm" variant="ghost" @click="restartClicks">
+                <template #icon><RotateCcw :size="14" /></template>
+                重新点选
+              </BaseButton>
+              <BaseButton size="sm" variant="ghost" @click="redetect">
+                <template #icon><Wand2 :size="14" /></template>
+                自动识别
+              </BaseButton>
+            </div>
+            <span v-else />
+            <BaseButton variant="primary" :disabled="!rig || Boolean(busy)" @click="goClosedEyes">
+              下一步：闭眼图
+              <ArrowRight :size="14" />
+            </BaseButton>
+          </div>
+          <div v-else-if="step === 3 && work" class="row">
+            <div class="row-left">
+              <BaseButton size="sm" variant="ghost" :disabled="Boolean(busy)" @click="makeClosedEyes">重新生成</BaseButton>
+              <BaseButton size="sm" variant="ghost" @click="useProcedural">用程序画的</BaseButton>
+              <BaseButton size="sm" variant="ghost" @click="closedInput?.click()">上传闭眼图</BaseButton>
+              <BaseButton size="sm" variant="ghost" @click="blinkNow">眨一下看看</BaseButton>
+              <BaseButton size="sm" :variant="eyesHeld ? 'primary' : 'ghost'" @click="toggleEyesHeld">
+                {{ eyesHeld ? '眼睛闭着' : '按住闭眼' }}
+              </BaseButton>
+              <input ref="closedInput" type="file" accept="image/*" hidden @change="pickClosed" />
+            </div>
+            <BaseButton variant="primary" :disabled="!closed || Boolean(busy)" @click="step = 4">
+              下一步：试说话
+              <ArrowRight :size="14" />
+            </BaseButton>
+          </div>
+          <div v-else-if="step === 4" class="row row-end">
+            <BaseButton variant="primary" @click="step = 5">
+              下一步：保存
+              <ArrowRight :size="14" />
+            </BaseButton>
+          </div>
+          <div v-else-if="step === 5" class="row row-end">
+            <BaseButton variant="primary" :loading="saving" :disabled="saving" @click="save">
+              <template #icon><Save :size="14" /></template>
+              保存并开始聊天
+            </BaseButton>
           </div>
         </div>
-        <div class="preview-stage" :style="work ? { aspectRatio: `${work.width} / ${work.height}` } : undefined">
-          <FaceStage
-            v-if="rig && work"
-            ref="stage"
-            :rig="rig"
-            :rest="work"
-            :rest-closed="closed ?? work"
-            :background="background"
-            :mouth-open="previewOpen"
-          />
-          <p v-else class="preview-empty">选好图、标好五官后，这里会实时显示效果。</p>
+      </div>
+
+      <aside ref="previewEl" class="preview av-card">
+        <div class="preview-head">
+          <span class="av-kicker">Live preview</span>
+          <div class="preview-head-right">
+            <button
+              v-if="previewZoom > 1"
+              type="button"
+              class="preview-reset"
+              @click="resetPreviewView"
+            >
+              复位 {{ previewZoom.toFixed(1) }}×
+            </button>
+            <div class="swatches">
+              <button
+                v-for="bg in BACKGROUNDS"
+                :key="bg.id"
+                type="button"
+                class="swatch"
+                :class="{ 'is-on': background === bg.css }"
+                :style="{ background: bg.css }"
+                :title="bg.label"
+                @click="background = bg.css"
+              />
+            </div>
+          </div>
+        </div>
+        <div
+          ref="previewStageEl"
+          class="preview-stage"
+          :class="{ 'is-zoomed': previewZoom > 1, 'is-panning': previewPanning }"
+          :style="work ? { aspectRatio: `${work.width} / ${work.height}` } : undefined"
+          @wheel.prevent="onPreviewWheel"
+          @pointerdown="onPreviewPointerDown"
+          @pointermove="onPreviewPointerMove"
+          @pointerup="onPreviewPointerUp"
+          @pointercancel="onPreviewPointerUp"
+          @dblclick="resetPreviewView"
+        >
+          <div
+            class="preview-zoom"
+            :style="{
+              transform: `translate(${previewPan.x}px, ${previewPan.y}px) scale(${previewZoom})`,
+            }"
+          >
+            <FaceStage
+              v-if="rig && work"
+              ref="stage"
+              :rig="rig"
+              :rest="work"
+              :rest-closed="closed ?? work"
+              :background="background"
+              :mouth-open="previewOpen"
+              :auto-blink="Boolean(closed)"
+            />
+            <p v-else class="preview-empty">选好图、标好五官后，这里会实时显示效果。</p>
+          </div>
         </div>
         <label v-if="step === 2 && rig" class="slider">
           张嘴预览
@@ -857,6 +1331,10 @@ onBeforeUnmount(() => {
         <div v-if="rig" class="preview-actions">
           <BaseButton size="sm" variant="ghost" @click="lookCorners">看四角</BaseButton>
           <BaseButton size="sm" variant="ghost" @click="shake">晃一下</BaseButton>
+          <BaseButton size="sm" variant="ghost" @click="blinkNow">眨一下</BaseButton>
+          <BaseButton size="sm" :variant="eyesHeld ? 'primary' : 'ghost'" @click="toggleEyesHeld">
+            {{ eyesHeld ? '眼睛闭着' : '闭眼' }}
+          </BaseButton>
           <BaseButton
             size="sm"
             :variant="previewExpression === 'smile' ? 'secondary' : 'ghost'"
@@ -872,7 +1350,7 @@ onBeforeUnmount(() => {
             害羞
           </BaseButton>
         </div>
-        <p v-if="rig" class="preview-hint">点「看四角」或把鼠标移到窗口各处，看瞳孔是否始终在眼眶里、边缘没有白边。</p>
+        <p v-if="rig" class="preview-hint">滚轮放大，放大后可拖动；双击复位。点「看四角」检查瞳孔。</p>
       </aside>
     </div>
   </div>
@@ -890,6 +1368,29 @@ onBeforeUnmount(() => {
   align-items: flex-end;
   justify-content: space-between;
   gap: 20px;
+}
+
+.create-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.draft-hint {
+  margin-top: 8px;
+  color: var(--av-accent-strong);
+  font-size: 12px;
+}
+
+.draft-link {
+  margin-left: 8px;
+  border: 0;
+  background: none;
+  color: var(--av-muted);
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .create-title {
@@ -910,24 +1411,18 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
+.stepper {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
 .create-layout {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) minmax(320px, 1fr);
   gap: 22px;
   align-items: start;
-}
-
-.wizard {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  min-width: 0;
-}
-
-.stepper {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 8px;
 }
 
 .step {
@@ -992,8 +1487,36 @@ onBeforeUnmount(() => {
 .wizard-card {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
+  min-width: 0;
   padding: 20px;
+  overflow: hidden;
+}
+
+.wizard-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wizard-body > .tabs,
+.wizard-body > .note,
+.wizard-body > .row-left,
+.wizard-body > .swatch-grid,
+.wizard-body > .prompt-box,
+.wizard-body > .pair,
+.wizard-body > .form-field,
+.wizard-body > .voice-line,
+.wizard-body > .audio-row,
+.wizard-body > .drop {
+  flex-shrink: 0;
+}
+
+.wizard-foot {
+  flex-shrink: 0;
 }
 
 .busy {
@@ -1130,12 +1653,46 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 
-.check {
-  display: inline-flex;
+.prompt-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prompt-input {
+  min-height: 84px;
+  resize: vertical;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.preset-row {
+  display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--av-text-soft);
-  font-size: 13px;
+  flex-wrap: wrap;
+}
+
+.preset-label {
+  color: var(--av-faint);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+
+.preset-chip {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px dashed var(--av-border-strong);
+  background: transparent;
+  color: var(--av-muted);
+  font-size: 12px;
+  transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+}
+
+.preset-chip:hover {
+  color: var(--av-accent);
+  border-color: rgba(224, 164, 92, 0.45);
+  background: var(--av-accent-soft);
 }
 
 .pair {
@@ -1165,6 +1722,26 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
+.edited-picture {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.edited-picture img {
+  width: 100%;
+  max-height: 320px;
+  object-fit: contain;
+  border-radius: var(--av-radius-sm);
+  background: #f3efe9;
+}
+
+.edited-picture figcaption {
+  color: var(--av-muted);
+  font-size: 12px;
+}
+
 .audio-row {
   display: flex;
   align-items: center;
@@ -1181,8 +1758,8 @@ onBeforeUnmount(() => {
 }
 
 .preview {
-  position: sticky;
-  top: 20px;
+  width: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1212,6 +1789,20 @@ onBeforeUnmount(() => {
   border-color: var(--av-accent);
 }
 
+.preview-head-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.preview-reset {
+  border: 0;
+  background: none;
+  color: var(--av-cool);
+  font-size: 12px;
+  cursor: pointer;
+}
+
 .preview-stage {
   width: 100%;
   aspect-ratio: 1;
@@ -1219,6 +1810,22 @@ onBeforeUnmount(() => {
   border-radius: var(--av-radius-sm);
   overflow: hidden;
   background: var(--av-bg-soft);
+  touch-action: none;
+}
+
+.preview-stage.is-zoomed {
+  cursor: grab;
+}
+
+.preview-stage.is-panning {
+  cursor: grabbing;
+}
+
+.preview-zoom {
+  width: 100%;
+  height: 100%;
+  transform-origin: 0 0;
+  will-change: transform;
 }
 
 .preview-empty {
@@ -1252,10 +1859,6 @@ onBeforeUnmount(() => {
 @media (max-width: 960px) {
   .create-layout {
     grid-template-columns: 1fr;
-  }
-
-  .preview {
-    position: static;
   }
 }
 </style>
