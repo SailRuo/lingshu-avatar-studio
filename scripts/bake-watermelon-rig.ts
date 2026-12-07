@@ -30,9 +30,10 @@ const rig: FaceRig = {
       ]),
     },
   ],
+  // Drawn on the bangs, not on the empty forehead above the lids.
   brows: [
-    { cx: 498, cy: 382, rx: 22, ry: 7 },
-    { cx: 656, cy: 368, rx: 22, ry: 7 },
+    { cx: 500, cy: 355, rx: 42, ry: 14 },
+    { cx: 658, cy: 342, rx: 42, ry: 14 },
   ],
   eyeReach: { x: 8, y: 6 },
   mouth: {

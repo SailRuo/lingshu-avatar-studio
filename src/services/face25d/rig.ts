@@ -47,6 +47,7 @@ export const faceRigSchema = z.object({
     faceScale: z.number().positive(),
   }),
   hairWeights: z.array(z.number().min(0).max(1)).optional(),
+  sclera: z.string().optional(),
 })
 
 export function parseFaceRig(value: unknown): FaceRig {
@@ -92,7 +93,14 @@ export function defaultBrows(eyes: [EyeShape, EyeShape]): [Ellipse, Ellipse] {
   const spacing = eyeSpacing(eyes)
   return eyes.map((eye) => {
     const b = bounds(eye.opening)
-    return { cx: b.x0 + b.w / 2, cy: b.y0 - 0.17 * spacing, rx: 0.15 * spacing, ry: 0.05 * spacing }
+    // Anime brows often sit on the bangs, well above the lid — not in the
+    // empty forehead strip just over the lashes (that region has no ink).
+    return {
+      cx: b.x0 + b.w / 2,
+      cy: b.y0 - 0.32 * spacing,
+      rx: 0.26 * spacing,
+      ry: 0.09 * spacing,
+    }
   }) as [Ellipse, Ellipse]
 }
 

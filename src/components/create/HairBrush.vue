@@ -80,6 +80,7 @@ function up(event: PointerEvent): void {
       ref="svg"
       class="brush-canvas"
       :viewBox="`0 0 ${rig.width} ${rig.height}`"
+      preserveAspectRatio="xMidYMid meet"
       @pointerdown="down"
       @pointermove="move"
       @pointerup="up"
@@ -106,6 +107,9 @@ function up(event: PointerEvent): void {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
 }
 
 .brush-tools {
@@ -113,6 +117,7 @@ function up(event: PointerEvent): void {
   align-items: center;
   gap: 14px;
   flex-wrap: wrap;
+  flex-shrink: 0;
   font-size: 12px;
   color: var(--av-text-soft);
 }
@@ -167,8 +172,10 @@ function up(event: PointerEvent): void {
 }
 
 .brush-canvas {
+  flex: 1;
+  min-height: 0;
   width: 100%;
-  max-height: 64vh;
+  height: 100%;
   border-radius: var(--av-radius-sm);
   background: #f3efe9;
   touch-action: none;

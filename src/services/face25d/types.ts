@@ -53,6 +53,8 @@ export interface FaceRig {
   body: BodySpec
   /** Sway weight per body mesh vertex, row by row; no sway when absent. */
   hairWeights?: number[]
+  /** Eye white chosen by the user, `rgb(r, g, b)`. Absent means estimated from the picture. */
+  sclera?: string
 }
 
 /** Same layout as ImageData, so the compositing code runs without a DOM. */

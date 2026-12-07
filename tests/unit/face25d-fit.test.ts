@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import sharp from 'sharp'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { shapesFromClicks, type EyeClicks } from '../../src/services/face25d/detect/clicks'
-import { refineClickedShapes } from '../../src/services/face25d/detect/animeFit'
+import { raiseCutOpening, refineClickedShapes } from '../../src/services/face25d/detect/animeFit'
 import { autoMouthColors } from '../../src/services/face25d/derive/colors'
 import { hairByColour, membershipFrom, weightsFromMembership } from '../../src/services/face25d/derive/hairWeights'
 import { DEFAULT_MOUTH_COLORS, parseFaceRig } from '../../src/services/face25d/rig'
@@ -43,6 +43,34 @@ function meanDistance(points: Point[], ring: Point[]): number {
   )
   return total / points.length
 }
+
+describe('an eyelid line that cuts through the pupil', () => {
+  it('lifts that line to the bright lid and leaves a high line alone', () => {
+    const width = 80
+    const height = 70
+    const data = new Uint8ClampedArray(width * height * 4)
+    const iris = { cx: 40, cy: 36, rx: 12, ry: 14 }
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const d = Math.hypot((x + 0.5 - iris.cx) / iris.rx, (y + 0.5 - iris.cy) / iris.ry)
+        const v = d < 0.95 ? 40 : 220
+        data.set([v, v, v, 255], (y * width + x) * 4)
+      }
+    }
+    const img = { width, height, data }
+    const low = [
+      { x: 28, y: 36 },
+      { x: 52, y: 36 },
+      { x: 50, y: 50 },
+      { x: 30, y: 50 },
+    ]
+    const raised = raiseCutOpening(img, low, iris)
+    expect(Math.min(...raised.map((p) => p.y))).toBeLessThan(iris.cy - 2)
+    expect(Math.max(...raised.map((p) => p.y))).toBeCloseTo(50, 0)
+    const high = low.map((p) => ({ x: p.x, y: p.y - 14 }))
+    expect(raiseCutOpening(img, high, iris)).toBe(high)
+  })
+})
 
 describe('fitting a drawn face from ten clicks', () => {
   it('rounds the clicked opening the way anime eyes are drawn', () => {

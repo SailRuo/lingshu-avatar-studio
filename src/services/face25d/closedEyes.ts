@@ -3,15 +3,15 @@ import { findOffset } from '../imaging/align'
 import { canvasFromBlob, canvasToBlob } from '../imaging/canvas'
 import { editImage } from '../providers/image'
 import { editSizeForProvider } from '../providers/imageSizes'
-import { checkClosedEyes, editPolygon, fillOpenings, type ClosedEyeCheck } from './closedEyesCore'
-import type { EyeShape, Point } from './types'
+import { checkClosedEyes, cleanRemnantLashes, editPolygon, fillOpenings, type ClosedEyeCheck } from './closedEyesCore'
+import type { Ellipse, EyeShape, Point } from './types'
 
 const PROMPTS = [
-  'Close both eyes gently, as in a calm blink. The upper eyelashes come down and meet the lower lid as one soft curved lash line. ' +
+  'Close both eyes gently, as in a calm blink. The upper eyelid smoothly covers the eye and the upper eyelashes move down to meet the lower lid as one soft curved lash line, with smooth skin above it and no open-eye upper eyelashes left above the closed lid. ' +
     'Keep the exact art style, line weight, skin colour, eyebrows, hair, face shape and everything else unchanged. Do not change the mouth. ' +
-    '只把双眼闭上：上睫毛自然落下成一条弧线，画风、线条粗细、肤色、眉毛、头发、脸型和其它地方完全不变，不要改嘴。',
-  'Both eyes fully closed, no iris or eye white visible at all, only a closed eyelid line. Change nothing else in the picture. ' +
-    '双眼完全闭合，看不到瞳孔和眼白，只剩闭眼的睫毛线；画面其它部分一律不改。',
+    '只把双眼闭上：上眼皮自然垂落盖住眼球，原睁眼时的上睫毛随眼皮一同落下合成一条闭眼弧线，闭眼上方恢复干净的眼皮肤色不要残留原上睫毛；画风、线条粗细、肤色、眉毛、头发、脸型和其它地方完全不变，不要改嘴。',
+  'Both eyes fully closed, no iris, eye white, or old upper eyelashes left above the closed lid—only smooth closed eyelids with a single lower lash curve. Change nothing else in the picture. ' +
+    '双眼完全闭合，看不到瞳孔和眼白，原睁眼上睫毛全部随眼皮落下不残留，上方是干净的闭眼眼皮，只剩一条闭眼睫毛线；画面其它部分一律不改。',
 ]
 
 function canvas2d(width: number, height: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -64,11 +64,15 @@ function strokeLash(ctx: CanvasRenderingContext2D, points: Point[], width: numbe
 }
 
 /** Closed eyes painted locally, in milliseconds: skin over the openings and a lash line. */
-export function proceduralClosedEyes(rest: HTMLCanvasElement, eyes: EyeShape[]): HTMLCanvasElement {
+export function proceduralClosedEyes(
+  rest: HTMLCanvasElement,
+  eyes: EyeShape[],
+  brows?: Ellipse[],
+): HTMLCanvasElement {
   const out = copyCanvas(rest)
   const ctx = out.getContext('2d', { willReadFrequently: true })!
   const img = ctx.getImageData(0, 0, out.width, out.height)
-  const lashes = fillOpenings(img, eyes)
+  const lashes = fillOpenings(img, eyes, brows)
   ctx.putImageData(img, 0, 0)
   for (const lash of lashes) strokeLash(ctx, lash.points, lash.width, lash.color)
   return out
@@ -85,6 +89,7 @@ export async function closedEyesFromUpload(blob: Blob, width: number, height: nu
 export interface GenerateClosedEyesOptions {
   rest: HTMLCanvasElement
   eyes: EyeShape[]
+  brows?: Ellipse[]
   provider: ProviderConfig
   apiKey: string
   model?: string
@@ -103,8 +108,8 @@ export interface GeneratedClosedEyes {
  * else in the picture can change. Throws when two attempts fail the check.
  */
 export async function generateClosedEyes(options: GenerateClosedEyesOptions): Promise<GeneratedClosedEyes> {
-  const { rest, eyes, provider } = options
-  const polygons = eyes.map(editPolygon)
+  const { rest, eyes, brows, provider } = options
+  const polygons = eyes.map((eye, i) => editPolygon(eye, brows?.[i]))
   const all = polygons.flat()
   const xs = all.map((p) => p.x)
   const ys = all.map((p) => p.y)
@@ -175,10 +180,17 @@ export async function generateClosedEyes(options: GenerateClosedEyesOptions): Pr
     patchCtx.globalCompositeOperation = 'destination-in'
     patchCtx.drawImage(keep, 0, 0)
     const result = copyCanvas(rest)
-    result.getContext('2d')!.drawImage(patch, 0, 0)
+    const resultCtx = result.getContext('2d', { willReadFrequently: true })!
+    resultCtx.drawImage(patch, 0, 0)
 
-    const check = checkClosedEyes(restPixels, pixels(result), eyes)
-    if (check.ok) return { canvas: result, check }
+    const resultPixels = resultCtx.getImageData(0, 0, result.width, result.height)
+    const check = checkClosedEyes(restPixels, resultPixels, eyes)
+    if (check.ok) {
+      if (cleanRemnantLashes(restPixels, resultPixels, eyes, brows) > 0) {
+        resultCtx.putImageData(resultPixels, 0, 0)
+      }
+      return { canvas: result, check }
+    }
     lastReason = check.reason ?? '没有闭上'
   }
   throw new Error(`闭眼图没有通过检查：${lastReason}`)

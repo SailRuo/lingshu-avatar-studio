@@ -1,5 +1,5 @@
 import { insidePolygon } from '../math'
-import { luma, medianRgb, rgbToLab, saturation, type Rgb } from '../pixels'
+import { luma, lumaAt, medianRgb, rgbToLab, saturation, type Rgb } from '../pixels'
 import { eyeSpacing, type FaceShapes } from '../rig'
 import type { Ellipse, EyeShape, Pixels, Point } from '../types'
 
@@ -223,14 +223,49 @@ export interface RefineReport {
   changed: string[]
 }
 
+/**
+ * The eyelid line sometimes sits across the middle of the pupil. Stretch that
+ * eye upward, keeping its shape, until the top meets the bright lid under the
+ * lashes. An eye whose line is already above the pupil is left as it is.
+ */
+export function raiseCutOpening(img: Pixels, opening: Point[], iris: Ellipse): Point[] {
+  const top = Math.min(...opening.map((p) => p.y))
+  const bot = Math.max(...opening.map((p) => p.y))
+  if (top <= iris.cy - 0.15 * iris.ry || bot - top < 2) return opening
+  const samples: number[] = []
+  const x0 = Math.round(iris.cx - iris.rx * 0.3)
+  const x1 = Math.round(iris.cx + iris.rx * 0.3)
+  for (let y = Math.round(iris.cy + iris.ry * 1.05); y <= iris.cy + iris.ry * 1.5; y++) {
+    for (let x = x0; x <= x1; x++) samples.push(lumaAt(img, x, y))
+  }
+  if (samples.length < 8) return opening
+  samples.sort((a, b) => a - b)
+  const cut = samples[samples.length >> 1] - 48
+  const lids: number[] = []
+  const floor = iris.cy - iris.ry
+  for (let x = Math.round(iris.cx - iris.rx * 0.35); x <= iris.cx + iris.rx * 0.35; x++) {
+    let y = Math.round(iris.cy)
+    while (y > floor + 1 && lumaAt(img, x, y - 1) < cut) y--
+    lids.push(y)
+  }
+  if (lids.length < 3) return opening
+  lids.sort((a, b) => a - b)
+  const lid = Math.max(lids[lids.length >> 1], iris.cy - 0.6 * iris.ry)
+  if (lid >= top - 1) return opening
+  const span = bot - top
+  return opening.map((p) => ({ x: p.x, y: bot - ((bot - p.y) / span) * (bot - lid) }))
+}
+
 /** Fits rough drawn-face shapes, from clicks or the anime model: irises on the dark blobs, corners on the mouth line. */
 export function refineClickedShapes(img: Pixels, shapes: FaceShapes): RefineReport {
   const changed: string[] = []
   const eyes = shapes.eyes.map((eye) => {
     const fit = fitIris(img, eye.opening)
-    if (fit && fit.fill > 0.55) return { opening: eye.opening, iris: fit.iris, fitted: true }
-    return { opening: eye.opening, iris: eye.iris, fitted: false }
+    const iris = fit && fit.fill > 0.55 ? fit.iris : eye.iris
+    const opening = raiseCutOpening(img, eye.opening, iris)
+    return { opening, iris, fitted: Boolean(fit && fit.fill > 0.55), raised: opening !== eye.opening }
   })
+  if (eyes.some((eye) => eye.raised)) changed.push('眼眶上沿已抬到眼皮下')
   const fitted = eyes.filter((e) => e.fitted).length
   if (fitted === 2) changed.push('瞳孔已自动拟合')
   else if (fitted === 1) changed.push('一只眼的瞳孔没拟合上，请手动拖')
