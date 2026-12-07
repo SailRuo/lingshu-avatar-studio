@@ -106,13 +106,20 @@ export interface CharacterRecord {
 
 export type ClosedEyesSource = 'generated' | 'procedural' | 'uploaded' | 'sample'
 
+/** Where an expression picture comes from: an image model, or drawn at runtime. */
+export type ExpressionSource = 'generated' | 'procedural'
+
 /**
  * A character made from one picture: the picture, the same picture with the
  * eyes closed, and where the face is in it. Everything else is drawn at runtime.
  */
 export interface FaceManifest {
   format: 'lingshu-avatar'
-  formatVersion: 2
+  /**
+   * 2: rest + closed eyes. 3: may also carry model-made smile/blush layers.
+   * 4: may also carry model-made speaking mouths.
+   */
+  formatVersion: 2 | 3 | 4
   kind: 'face25d'
   tier: 'face25d'
   id: string
@@ -124,12 +131,20 @@ export interface FaceManifest {
     closedEyes: ClosedEyesSource
     imageProviderId?: string
     imageModel?: string
+    expressions?: { smile: ExpressionSource; shy: ExpressionSource }
+    /** Model-made speaking mouths, or procedural ones drawn every frame. */
+    mouth?: ExpressionSource
     /** Bumped when the derivation changes, so older characters can offer a redo. */
     pipelineVersion: string
   }
   files: {
     rest: string
     restClosed: string
+    smile?: string
+    shy?: string
+    mouthSmall?: string
+    mouthMid?: string
+    mouthWide?: string
     source?: string
     persona: string
     thumbnail?: string
@@ -137,7 +152,15 @@ export interface FaceManifest {
 }
 
 /** Layer keys of a face character's pictures. */
-export type FaceLayerId = 'rest' | 'restClosed' | 'source'
+export type FaceLayerId =
+  | 'rest'
+  | 'restClosed'
+  | 'smile'
+  | 'shy'
+  | 'mouthSmall'
+  | 'mouthMid'
+  | 'mouthWide'
+  | 'source'
 
 export interface FaceCharacterRecord {
   id: string
@@ -156,7 +179,7 @@ export type AnyCharacterRecord = CharacterRecord | FaceCharacterRecord
 export type AnyCharacterTier = CharacterTier | 'face25d'
 
 export function isFaceRecord(record: AnyCharacterRecord): record is FaceCharacterRecord {
-  return record.manifest.formatVersion === 2
+  return record.manifest.formatVersion >= 2
 }
 
 export interface CharacterMeta {

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type {
   ClosedEyesSource,
+  ExpressionSource,
   FaceCharacterRecord,
   FaceLayerId,
   FaceManifest,
@@ -8,19 +9,29 @@ import type {
 import type { Persona } from '../../types/persona'
 import { newId } from '../id'
 import { faceRigSchema } from './rig'
+import type { MouthFrameId } from './mouthFrames'
 import type { FaceRig } from './types'
 
-export const FACE_PIPELINE_VERSION = 'face25d-1'
+export const FACE_PIPELINE_VERSION = 'face25d-3'
 
 const FACE_FILES: Record<FaceLayerId, string> = {
   rest: 'layers/rest.png',
   restClosed: 'layers/restClosed.png',
+  smile: 'layers/smile.png',
+  shy: 'layers/shy.png',
+  mouthSmall: 'layers/mouthSmall.png',
+  mouthMid: 'layers/mouthMid.png',
+  mouthWide: 'layers/mouthWide.png',
   source: 'layers/source.png',
 }
 
+const MOUTH_LAYERS: MouthFrameId[] = ['mouthSmall', 'mouthMid', 'mouthWide']
+
+const expressionSourceSchema = z.enum(['generated', 'procedural'])
+
 export const faceManifestSchema = z.object({
   format: z.literal('lingshu-avatar'),
-  formatVersion: z.literal(2),
+  formatVersion: z.union([z.literal(2), z.literal(3), z.literal(4)]),
   kind: z.literal('face25d'),
   tier: z.literal('face25d'),
   id: z.string(),
@@ -32,11 +43,20 @@ export const faceManifestSchema = z.object({
     closedEyes: z.enum(['generated', 'procedural', 'uploaded', 'sample']),
     imageProviderId: z.string().optional(),
     imageModel: z.string().optional(),
+    expressions: z
+      .object({ smile: expressionSourceSchema, shy: expressionSourceSchema })
+      .optional(),
+    mouth: expressionSourceSchema.optional(),
     pipelineVersion: z.string(),
   }),
   files: z.object({
     rest: z.string(),
     restClosed: z.string(),
+    smile: z.string().optional(),
+    shy: z.string().optional(),
+    mouthSmall: z.string().optional(),
+    mouthMid: z.string().optional(),
+    mouthWide: z.string().optional(),
     source: z.string().optional(),
     persona: z.string(),
     thumbnail: z.string().optional(),
@@ -53,9 +73,16 @@ export interface FaceRecordInput {
   persona: Persona
   rest: Blob
   restClosed: Blob
+  /** Model-made expression pictures, when the character already has them. */
+  smile?: Blob
+  shy?: Blob
+  /** Model-made speaking mouths, when the character already has them. */
+  mouths?: Partial<Record<MouthFrameId, Blob>>
   source?: Blob
   thumbnail?: Blob
   closedEyes: ClosedEyesSource
+  expressions?: { smile: ExpressionSource; shy: ExpressionSource }
+  mouth?: ExpressionSource
   imageProviderId?: string
   imageModel?: string
   /** Rebuilding an existing character: keep its id, so it is replaced rather than duplicated. */
@@ -67,9 +94,11 @@ export function buildFaceRecord(input: FaceRecordInput): FaceCharacterRecord {
   const now = Date.now()
   const createdAt = input.replaces?.createdAt ?? now
   const name = input.name.trim() || '未命名角色'
+  const hasExpressions = Boolean(input.smile || input.shy)
+  const hasMouths = MOUTH_LAYERS.some((layer) => Boolean(input.mouths?.[layer]))
   const manifest: FaceManifest = {
     format: 'lingshu-avatar',
-    formatVersion: 2,
+    formatVersion: hasMouths ? 4 : hasExpressions ? 3 : 2,
     kind: 'face25d',
     tier: 'face25d',
     id,
@@ -81,17 +110,30 @@ export function buildFaceRecord(input: FaceRecordInput): FaceCharacterRecord {
       closedEyes: input.closedEyes,
       imageProviderId: input.imageProviderId,
       imageModel: input.imageModel,
+      expressions: input.expressions,
+      mouth: input.mouth ?? (hasMouths ? 'generated' : undefined),
       pipelineVersion: FACE_PIPELINE_VERSION,
     },
     files: {
       rest: FACE_FILES.rest,
       restClosed: FACE_FILES.restClosed,
+      smile: input.smile ? FACE_FILES.smile : undefined,
+      shy: input.shy ? FACE_FILES.shy : undefined,
+      mouthSmall: input.mouths?.mouthSmall ? FACE_FILES.mouthSmall : undefined,
+      mouthMid: input.mouths?.mouthMid ? FACE_FILES.mouthMid : undefined,
+      mouthWide: input.mouths?.mouthWide ? FACE_FILES.mouthWide : undefined,
       source: input.source ? FACE_FILES.source : undefined,
       persona: 'persona.json',
       thumbnail: input.thumbnail ? 'thumbnail.png' : undefined,
     },
   }
   const layers: FaceCharacterRecord['layers'] = { rest: input.rest, restClosed: input.restClosed }
+  if (input.smile) layers.smile = input.smile
+  if (input.shy) layers.shy = input.shy
+  for (const layer of MOUTH_LAYERS) {
+    const blob = input.mouths?.[layer]
+    if (blob) layers[layer] = blob
+  }
   if (input.source) layers.source = input.source
   return {
     id,
@@ -102,6 +144,77 @@ export function buildFaceRecord(input: FaceRecordInput): FaceCharacterRecord {
     layers,
     thumbnail: input.thumbnail,
     createdAt,
+    updatedAt: now,
+  }
+}
+
+/**
+ * Adds (or replaces) the model-made expression pictures of a saved character.
+ * The manifest only grows; the rest of the record is left as it was.
+ */
+export function withExpressionLayers(
+  record: FaceCharacterRecord,
+  art: { smile?: Blob; shy?: Blob },
+): FaceCharacterRecord {
+  const layers = { ...record.layers }
+  const files = { ...record.manifest.files }
+  const expressions: { smile: ExpressionSource; shy: ExpressionSource } = {
+    smile: 'procedural',
+    shy: 'procedural',
+    ...record.manifest.provenance.expressions,
+  }
+  for (const kind of ['smile', 'shy'] as const) {
+    const blob = art[kind]
+    if (!blob) continue
+    layers[kind] = blob
+    files[kind] = FACE_FILES[kind]
+    expressions[kind] = 'generated'
+  }
+  const now = Date.now()
+  return {
+    ...record,
+    layers,
+    manifest: {
+      ...record.manifest,
+      formatVersion: Math.max(record.manifest.formatVersion, 3) as 2 | 3 | 4,
+      updatedAt: now,
+      files,
+      provenance: { ...record.manifest.provenance, expressions },
+    },
+    updatedAt: now,
+  }
+}
+
+/**
+ * Adds (or replaces) the model-made speaking mouths of a saved character. The
+ * mode is left to the player, so the pictures can be stored without being used.
+ */
+export function withMouthLayers(
+  record: FaceCharacterRecord,
+  art: Partial<Record<MouthFrameId, Blob>>,
+): FaceCharacterRecord {
+  const layers = { ...record.layers }
+  const files = { ...record.manifest.files }
+  let added = false
+  for (const layer of MOUTH_LAYERS) {
+    const blob = art[layer]
+    if (!blob) continue
+    layers[layer] = blob
+    files[layer] = FACE_FILES[layer]
+    added = true
+  }
+  if (!added) return record
+  const now = Date.now()
+  return {
+    ...record,
+    layers,
+    manifest: {
+      ...record.manifest,
+      formatVersion: 4,
+      updatedAt: now,
+      files,
+      provenance: { ...record.manifest.provenance, mouth: 'generated' },
+    },
     updatedAt: now,
   }
 }
@@ -123,6 +236,14 @@ export function faceRecordFromFiles(
   const id = newId('chr')
   const now = Date.now()
   const layers: FaceCharacterRecord['layers'] = { rest, restClosed }
+  const smile = png(manifest.files.smile)
+  const shy = png(manifest.files.shy)
+  if (smile) layers.smile = smile
+  if (shy) layers.shy = shy
+  for (const layer of MOUTH_LAYERS) {
+    const mouth = png(manifest.files[layer])
+    if (mouth) layers[layer] = mouth
+  }
   const source = png(manifest.files.source)
   if (source) layers.source = source
   return {
@@ -138,10 +259,20 @@ export function faceRecordFromFiles(
   }
 }
 
+/**
+ * Encodes a canvas as PNG. WebKit occasionally resolves the callback with an
+ * empty blob under memory pressure, which used to be stored as a picture with
+ * no bytes; an empty result is retried once and then reported as a failure.
+ */
 export function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob> {
-  return new Promise((resolve, reject) =>
-    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('图片编码失败'))), 'image/png'),
-  )
+  const encode = () =>
+    new Promise<Blob | null>((resolve) => canvas.toBlob((blob) => resolve(blob), 'image/png'))
+  return encode().then(async (first) => {
+    if (first && first.size > 0) return first
+    const second = await encode()
+    if (second && second.size > 0) return second
+    throw new Error('图片编码失败（得到空文件）')
+  })
 }
 
 /** A 3:4 portrait around the head and shoulders, the shape of a character card. */
