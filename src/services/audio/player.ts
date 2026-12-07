@@ -1,4 +1,4 @@
-import { sampleTrack } from './speechDrive'
+import { sampleTrack, shapeTrack } from './speechDrive'
 import { openTrack } from './openTrack'
 
 let sharedContext: AudioContext | null = null
@@ -14,6 +14,39 @@ export async function ensureAudioUnlocked(): Promise<AudioContext> {
   const ctx = getAudioContext()
   if (ctx.state === 'suspended') await ctx.resume()
   return ctx
+}
+
+/** Last resort when the context does not report its output latency. */
+const FALLBACK_OUTPUT_DELAY = 0.08
+
+/**
+ * How long a sound scheduled on the audio clock takes to reach the ear.
+ *
+ * The mouth is sampled at `currentTime - delay`, so it shows what is being
+ * heard rather than what is merely being rendered. Without this, speech on a
+ * slow output (Bluetooth headphones report 150-300 ms) leaves the mouth moving
+ * well before any sound arrives.
+ */
+export function outputDelay(ctx: AudioContext): number {
+  const latency = (ctx as AudioContext & { outputLatency?: number }).outputLatency
+  const measured = typeof latency === 'number' && latency > 0 ? latency : 0
+  // Never assume less than the old fixed 80 ms: a mouth that starts late reads
+  // as breathiness, a mouth that starts early reads as a bug.
+  return Math.min(0.5, Math.max(measured, FALLBACK_OUTPUT_DELAY))
+}
+
+/**
+ * The audio-clock time of the sound leaving the speaker right now.
+ *
+ * `getOutputTimestamp` reports the position that is actually being played, so
+ * it includes whatever delay the device and the browser add, without having to
+ * guess a latency. Where it is missing (or stale) a conservative delay is
+ * subtracted instead.
+ */
+export function heardTime(ctx: AudioContext): number {
+  const at = ctx.getOutputTimestamp?.().contextTime
+  if (typeof at === 'number' && at > 0 && ctx.currentTime - at < 0.5) return at
+  return ctx.currentTime - outputDelay(ctx)
 }
 
 let unlockInstalled = false
@@ -61,6 +94,7 @@ export class SpeechPlayer {
   private source: AudioBufferSourceNode | null = null
   private gain: GainNode | null = null
   private open: Float32Array | null = null
+  private shape: Float32Array | null = null
   private startedAt = 0
   private ended = false
   private stopResolve: (() => void) | null = null
@@ -86,7 +120,9 @@ export class SpeechPlayer {
     }
     const buffer = await ctx.decodeAudioData(await blob.arrayBuffer())
     this.stop()
-    this.open = openTrack(buffer.getChannelData(0), buffer.sampleRate)
+    const mono = buffer.getChannelData(0)
+    this.open = openTrack(mono, buffer.sampleRate)
+    this.shape = shapeTrack(mono, buffer.sampleRate)
     const source = ctx.createBufferSource()
     source.buffer = buffer
     const gain = ctx.createGain()
@@ -113,7 +149,15 @@ export class SpeechPlayer {
   /** How open the mouth is for the sound being heard, 0..1. */
   openness(): number {
     if (!this.source || !this.open) return 0
-    return sampleTrack(this.open, getAudioContext().currentTime - this.startedAt)
+    const ctx = getAudioContext()
+    return sampleTrack(this.open, heardTime(ctx) - this.startedAt)
+  }
+
+  /** Vowel spread (-1 rounded to +1 wide) for the sound being heard. */
+  mouthShape(): number {
+    if (!this.source || !this.shape) return 0
+    const ctx = getAudioContext()
+    return sampleTrack(this.shape, heardTime(ctx) - this.startedAt)
   }
 
   stop(): void {
@@ -131,6 +175,7 @@ export class SpeechPlayer {
       this.gain = null
     }
     this.open = null
+    this.shape = null
     this.ended = true
     this.stopResolve?.()
     this.stopResolve = null

@@ -41,6 +41,12 @@ export class SpeechQueue {
     return this.player.openness()
   }
 
+  /** Vowel spread (-1 rounded to +1 wide) for the sound being heard. */
+  mouthShape(): number {
+    if (this.stream.isActive) return this.stream.mouthShape()
+    return this.player.mouthShape()
+  }
+
   async speak(text: string, options: SpeakOptions): Promise<void> {
     this.stop()
     if (options.live) {

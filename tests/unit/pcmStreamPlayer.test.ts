@@ -5,9 +5,16 @@ const SAMPLE_RATE = 24000
 class FakeAudioContext {
   currentTime = 0
   state = 'running'
+  /** Device latency is only reported through the output timestamp here. */
+  outputLatency = 0
   destination = {}
   createdBuffers: Array<{ length: number; sampleRate: number }> = []
   scheduled: Array<{ startAt: number; duration: number }> = []
+
+  /** The sound leaving the speaker is 150 ms behind the render clock. */
+  getOutputTimestamp() {
+    return { contextTime: Math.max(0, this.currentTime - 0.15), performanceTime: 0 }
+  }
 
   createGain() {
     return {
@@ -102,8 +109,36 @@ describe('pcm stream player', () => {
     player.stop()
   })
 
-  it('resolves the end promise when nothing was played', async () => {
+  it('waits for the sound to reach the ear on a slow output', async () => {
     const { PcmStreamPlayer } = await import('../../src/services/audio/pcmStreamPlayer')
+    const player = new PcmStreamPlayer()
+    context.currentTime = 0
+    await player.prepare()
+    player.append(roundedVowelPcm(1), SAMPLE_RATE)
+    // Audio has been running for 100 ms but, with 150 ms of output latency,
+    // nothing is audible yet; the mouth must stay shut.
+    context.currentTime = 0.2
+    expect(player.openness()).toBe(0)
+    player.stop()
+  })
+
+  it('re-anchors the timeline when a chunk arrives after the graph ran dry', async () => {
+    const { PcmStreamPlayer } = await import('../../src/services/audio/pcmStreamPlayer')
+    const player = new PcmStreamPlayer()
+    context.currentTime = 0
+    await player.prepare()
+    const before = context.scheduled.length
+    player.append(roundedVowelPcm(0.2), SAMPLE_RATE)
+    expect(context.scheduled[before].startAt).toBeCloseTo(0.1, 3)
+    // 600 ms later the next chunk shows up; the slot it was meant for is long gone.
+    context.currentTime = 0.6
+    player.append(roundedVowelPcm(0.2), SAMPLE_RATE)
+    const second = context.scheduled[context.scheduled.length - 1]
+    expect(second.startAt).toBeGreaterThanOrEqual(0.6)
+    player.stop()
+  })
+
+  it('resolves the end promise when nothing was played', async () => {    const { PcmStreamPlayer } = await import('../../src/services/audio/pcmStreamPlayer')
     const player = new PcmStreamPlayer()
     await player.prepare()
     await expect(player.waitForEnd()).resolves.toBeUndefined()

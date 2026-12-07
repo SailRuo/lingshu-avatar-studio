@@ -1,8 +1,6 @@
-import { ensureAudioUnlocked, getAudioContext } from './player'
-import { StreamingOpenTrack } from './openTrack'
+import { ensureAudioUnlocked, getAudioContext, heardTime } from './player'
+import { StreamingOpenTrack, StreamingShapeTrack } from './openTrack'
 
-/** Output latency between the audio graph and the speaker, in milliseconds. */
-const OUTPUT_LEAD_MS = 80
 /** First chunk is scheduled a moment ahead so the graph is already running. */
 const PREBUFFER_SECONDS = 0.1
 
@@ -23,6 +21,7 @@ export class PcmStreamPlayer {
   private stopped = false
   private sampleRate = 24000
   private open: StreamingOpenTrack | null = null
+  private shape: StreamingShapeTrack | null = null
   private endTimer: ReturnType<typeof setTimeout> | null = null
   private endResolve: (() => void) | null = null
   private endPromise: Promise<void> | null = null
@@ -47,6 +46,7 @@ export class PcmStreamPlayer {
     this.startTime = 0
     this.nextTime = 0
     this.open = null
+    this.shape = null
   }
 
   /** Queue one PCM chunk (s16le mono) for playback and analysis. */
@@ -69,6 +69,14 @@ export class PcmStreamPlayer {
       this.started = true
       this.startTime = ctx.currentTime + PREBUFFER_SECONDS
       this.nextTime = this.startTime
+    } else if (this.nextTime < ctx.currentTime + 0.005) {
+      // A chunk arrived after its slot had passed, so the graph fell silent and
+      // this chunk plays immediately. Slide the mouth timeline with it; without
+      // this the mouth keeps running ahead of the sound for the rest of the
+      // utterance, which reads as "the mouth moves before the voice".
+      const shift = ctx.currentTime + 0.005 - this.nextTime
+      this.startTime += shift
+      this.nextTime += shift
     }
 
     const buffer = ctx.createBuffer(1, samples.length, this.sampleRate)
@@ -82,19 +90,29 @@ export class PcmStreamPlayer {
 
     if (!this.open) this.open = new StreamingOpenTrack(this.sampleRate)
     this.open.push(samples)
+    if (!this.shape) this.shape = new StreamingShapeTrack(this.sampleRate)
+    this.shape.push(samples)
     this.armEndTimer()
   }
 
   /** The stream is complete; the mouth closes on the last syllable instead of holding it. */
   finish(): void {
     this.open?.finish()
+    this.shape?.finish()
   }
 
   /** How open the mouth is for the sound being heard, 0..1. */
   openness(): number {
     if (!this.started || this.stopped || !this.open) return 0
     const ctx = this.ctx ?? getAudioContext()
-    return this.open.at(ctx.currentTime - this.startTime - OUTPUT_LEAD_MS / 1000)
+    return this.open.at(heardTime(ctx) - this.startTime)
+  }
+
+  /** Vowel spread (-1 rounded to +1 wide) for the sound being heard. */
+  mouthShape(): number {
+    if (!this.started || this.stopped || !this.shape) return 0
+    const ctx = this.ctx ?? getAudioContext()
+    return this.shape.at(heardTime(ctx) - this.startTime)
   }
 
   /** Resolves once every queued chunk has been played out. */
@@ -156,6 +174,7 @@ export class PcmStreamPlayer {
       this.gain = null
     }
     this.open = null
+    this.shape = null
     this.started = false
   }
 }

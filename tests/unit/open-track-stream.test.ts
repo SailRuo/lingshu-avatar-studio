@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { openTrack, sampleTrack, StreamingOpenTrack } from '../../src/services/audio/openTrack'
+import { openTrack, sampleTrack, shapeTrack, StreamingOpenTrack, StreamingShapeTrack } from '../../src/services/audio/openTrack'
 
 const RATE = 24000
 
@@ -69,5 +69,37 @@ describe('StreamingOpenTrack', () => {
     expect(value).toBeGreaterThanOrEqual(0)
     expect(value).toBeLessThanOrEqual(1)
     expect(track.at(0)).toBeGreaterThanOrEqual(0)
+  })
+
+  it('keeps the mouth shut on the breath before the first word', () => {
+    // A live stream often opens with a little room tone or breath; measured
+    // against itself, that used to read as full loudness.
+    const lead = new Float32Array(Math.round(0.35 * RATE))
+    for (let i = 0; i < lead.length; i += 1) lead[i] = Math.sin(i * 0.017) * 0.0016
+    const composed: Float32Array = new Float32Array(lead.length + samples.length)
+    composed.set(lead, 0)
+    composed.set(samples, lead.length)
+    const track = streamed(composed, () => 2400)
+    for (let t = 0; t < 0.3; t += 0.02) expect(track.at(t)).toBeLessThan(0.05)
+    const after = Array.from({ length: 80 }, (_, i) => track.at(0.5 + i * 0.01))
+    expect(Math.max(...after)).toBeGreaterThan(0.3)
+  })
+
+  it('streams vowel shape identically across chunk sizes', () => {
+    const wholeShape = shapeTrack(samples, RATE)
+    const a = new StreamingShapeTrack(RATE)
+    const b = new StreamingShapeTrack(RATE)
+    for (let at = 0; at < samples.length; at += 480) a.push(samples.subarray(at, at + 480))
+    for (let at = 0, n = 0; at < samples.length; n += 1) {
+      const step = 199 + ((n * 1009) % 2400)
+      b.push(samples.subarray(at, at + step))
+      at += step
+    }
+    a.finish()
+    b.finish()
+    for (let i = 0; i < wholeShape.length; i += 5) {
+      expect(a.at(i / 100)).toBeCloseTo(b.at(i / 100), 6)
+      expect(a.at(i / 100)).toBeCloseTo(sampleTrack(wholeShape, i / 100), 3)
+    }
   })
 })

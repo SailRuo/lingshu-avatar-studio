@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { levelTrack, sampleTrack } from '../../src/services/audio/speechDrive'
+import { levelTrack, sampleTrack, shapeTrack } from '../../src/services/audio/speechDrive'
 
 function tone(hz: number, seconds = 0.8, sampleRate = 16000): Float32Array {
   return formants([hz], seconds, sampleRate)
@@ -24,5 +24,12 @@ describe('speech drive', () => {
     const edge = sampleTrack(open, 0.02)
     expect(mid).toBeGreaterThan(0.5)
     expect(edge).toBeLessThan(0.12)
+  })
+
+  it('distinguishes low rounded vowels from bright spread sounds', () => {
+    const low = sampleTrack(shapeTrack(tone(220), 16000), 0.4)
+    const bright = sampleTrack(shapeTrack(tone(1800), 16000), 0.4)
+    expect(low).toBeLessThan(-0.3)
+    expect(bright).toBeGreaterThan(0.3)
   })
 })
