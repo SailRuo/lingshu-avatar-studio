@@ -1,6 +1,10 @@
-import type { FaceRig } from '../types'
+import { clamp, fbm, smooth } from '../math'
+import { parseRgb } from '../pixels'
+import type { FaceRig, Point } from '../types'
+import { cleanRemnantLashes, closedEyeStamp } from '../closedEyesCore'
+import { expressionAreas, maskToAreas } from '../expressionGeometry'
+import { mouthFrameBlend } from '../mouthFrames'
 import { createBodyMesh, deform, REST_POSE, type BodyMesh, type Pose } from './bodyMesh'
-import { browBox, warpBrow, type Box } from './brows'
 import { buildEyeLayers, placeEye, type EyeLayers } from './eyes'
 import {
   blushSpots,
@@ -14,7 +18,7 @@ import {
   type ExpressionWeights,
 } from './expressions'
 import { MotionState } from './motion'
-import { drawMouth, wipeMouth } from './mouth'
+import { analyzeMouthStyle, drawMouth, wipeMouth, type MouthStyle } from './mouth'
 import { MeshRenderer } from './renderer'
 
 export interface FaceImages {
@@ -22,11 +26,21 @@ export interface FaceImages {
   rest: CanvasImageSource
   /** Same picture with the eyes closed. */
   restClosed: CanvasImageSource
+  /** Optional pictures made by an image model: same face, one area repainted. */
+  smile?: CanvasImageSource
+  shy?: CanvasImageSource
+  /**
+   * Optional model-made speaking mouths, each standing for an openness 0..1.
+   * Without them the mouth is drawn procedurally.
+   */
+  mouths?: Array<{ open: number; image: CanvasImageSource }>
 }
 
 export interface FaceRuntimeOptions {
   /** Eyes and upper body follow the pointer over the whole window. */
   followPointer?: boolean
+  /** Automatic blinking; turn off until a closed-eye plate is ready. */
+  autoBlink?: boolean
   seed?: number
 }
 
@@ -35,7 +49,7 @@ export interface FaceRuntime {
   /** Mouth openness 0..1; ignored while a mouth source is set. */
   setMouthOpen(value: number): void
   /** Polled once a frame, e.g. from the audio clock. */
-  setMouthSource(source: (() => number) | null): void
+  setMouthSource(source: (() => number) | null, shapeSource?: (() => number) | null): void
   /** Eases to the expression over about a quarter second; works while talking. */
   setExpression(id: ExpressionId, weight?: number): void
   /** Turn the head quickly once, to see the hair swing. */
@@ -43,6 +57,10 @@ export interface FaceRuntime {
   /** Call when an utterance starts. */
   resetTalk(): void
   blink(): void
+  /** When false, only blink() closes the eyes. */
+  setAutoBlink(enabled: boolean): void
+  /** Hold the eyes shut (1) or open (0). Null returns to blinking on its own. */
+  setBlinkHold(value: number | null): void
   /** Holds a fixed pose (for screenshots); null resumes motion. */
   freeze(pose: Partial<Pose> | null): void
   /** Swaps the rig or pictures without restarting the motion. */
@@ -68,8 +86,14 @@ interface Built {
   mesh: BodyMesh
   positions: Float32Array
   plates: Record<'rest' | 'restClosed' | 'wiped' | 'wipedClosed', HTMLCanvasElement>
+  /** Model-made expression art, clipped to the area it may change. */
+  patches: { smile: HTMLCanvasElement | null; shy: HTMLCanvasElement | null }
+  /** Model-made speaking mouths, smallest opening first, clipped to the mouth area. */
+  mouths: Array<{ open: number; image: HTMLCanvasElement }>
+  mouthStyle: MouthStyle
   eyes: EyeLayers[]
-  brows: Box[]
+  /** Closed-eye picture region per eye, from the lid up to just under the brow. */
+  closedStamps: Point[][]
   blush: BlushSpot[]
   scratch: HTMLCanvasElement
   paint: CanvasRenderingContext2D
@@ -88,14 +112,42 @@ function build(rig: FaceRig, images: FaceImages): Built {
     }
     return canvas
   }
-  const plates = {
-    rest: plate(images.rest, false),
-    restClosed: plate(images.restClosed, false),
-    wiped: plate(images.rest, true),
-    wipedClosed: plate(images.restClosed, true),
+  const rest = plate(images.rest, false)
+  const restPixels = context(rest).getImageData(0, 0, width, height)
+  const restClosed = plate(images.restClosed, false)
+  const closedCtx = context(restClosed)
+  const closedPixels = closedCtx.getImageData(0, 0, width, height)
+  if (cleanRemnantLashes(restPixels, closedPixels, rig.eyes, rig.brows) > 0) {
+    closedCtx.putImageData(closedPixels, 0, 0)
   }
-  const restPixels = context(plates.rest).getImageData(0, 0, width, height)
-  const eyes = rig.eyes.map((shape) => buildEyeLayers(restPixels, shape, rig.eyeReach))
+  const plates = {
+    rest,
+    restClosed,
+    wiped: plate(rest, true),
+    wipedClosed: plate(restClosed, true),
+  }
+  const areas = expressionAreas(rig)
+  const patch = (source: CanvasImageSource | undefined, ellipses: typeof areas.cheeks) => {
+    if (!source || !ellipses.length) return null
+    const canvas = makeCanvas(width, height)
+    context(canvas).drawImage(source, 0, 0, width, height)
+    return maskToAreas(canvas, ellipses)
+  }
+  const patches = {
+    smile: patch(images.smile, [areas.mouth]),
+    shy: patch(images.shy, areas.cheeks),
+  }
+  const mouths = (images.mouths ?? [])
+    .slice()
+    .sort((a, b) => a.open - b.open)
+    .map((mouth) => {
+      const canvas = makeCanvas(width, height)
+      context(canvas).drawImage(mouth.image, 0, 0, width, height)
+      return { open: mouth.open, image: maskToAreas(canvas, [areas.mouth]) }
+    })
+  const chosen = parseRgb(rig.sclera ?? '') ?? undefined
+  const eyes = rig.eyes.map((shape) => buildEyeLayers(restPixels, shape, rig.eyeReach, chosen))
+  const closedStamps = rig.eyes.map((shape, i) => closedEyeStamp(shape, rig.brows[i]))
   const mesh = createBodyMesh(width, height)
   if (rig.hairWeights?.length === mesh.hair.length) mesh.hair.set(rig.hairWeights)
   const scratch = makeCanvas(width, height)
@@ -104,12 +156,44 @@ function build(rig: FaceRig, images: FaceImages): Built {
     mesh,
     positions: new Float32Array(mesh.rest.length),
     plates,
+    patches,
+    mouths,
+    mouthStyle: analyzeMouthStyle(restPixels, rig.mouth),
     eyes,
-    brows: rig.brows.map((b) => browBox(b, width, height)),
+    closedStamps,
     blush: blushSpots(rig, restPixels),
     scratch,
     paint: context(scratch),
   }
+}
+
+/** Draws the model's speaking mouths, blending the two the openness sits between. */
+function drawMouthFrames(
+  paint: CanvasRenderingContext2D,
+  frames: Array<{ open: number; image: HTMLCanvasElement }>,
+  open: number,
+): void {
+  for (const step of mouthFrameBlend(open, frames.map((frame) => frame.open))) {
+    if (step.alpha <= 0) continue
+    paint.globalAlpha = step.alpha
+    paint.drawImage(frames[step.index].image, 0, 0)
+  }
+  paint.globalAlpha = 1
+}
+
+/** Clips `paint` to the elliptical mouth wipe zone so hair & background edges are never double-blended. */
+function clipMouthWipe(paint: CanvasRenderingContext2D, mouth: FaceRig['mouth']): void {
+  const cx = (mouth.left.x + mouth.right.x) / 2
+  const cy = (mouth.left.y + mouth.right.y) / 2
+  const dx = mouth.right.x - mouth.left.x
+  const dy = mouth.right.y - mouth.left.y
+  const halfW = Math.max(1, Math.hypot(dx, dy) / 2)
+  const angle = Math.atan2(dy, dx)
+  const rx = halfW + Math.max(10, halfW * 0.48)
+  const ry = Math.max(14, halfW * 0.64)
+  paint.beginPath()
+  paint.ellipse(cx, cy + ry * 0.22, rx, ry, angle, 0, Math.PI * 2)
+  paint.clip()
 }
 
 export function createFaceRuntime(
@@ -120,56 +204,105 @@ export function createFaceRuntime(
 ): FaceRuntime {
   const renderer = new MeshRenderer(canvas)
   const motion = new MotionState(options.seed)
+  motion.setAutoBlink(options.autoBlink !== false)
   const expression = new ExpressionState()
   let built = build(rig, images)
   let currentImages = images
   renderer.setMesh(built.mesh)
   let mouthOpen = 0
+  let mouthSpread = 0
   let mouthSource: (() => number) | null = null
+  let mouthShapeSource: (() => number) | null = null
   let frozen: Pose | null = null
   let lastKey = ''
   let raf = 0
   let prev = performance.now()
 
-  function composite(closed: boolean, open: number, lookX: number, lookY: number, mood: ExpressionWeights): void {
-    const { rig, plates, paint, eyes, brows } = built
-    const key = [closed, open, lookX, lookY, mood.smile, mood.shy].map((v) => (typeof v === 'number' ? v.toFixed(3) : v)).join('|')
+  function composite(
+    open: number,
+    spread: number,
+    lookX: number,
+    lookY: number,
+    mood: ExpressionWeights,
+    blink: number,
+  ): void {
+    const { rig, plates, patches, mouths, mouthStyle, paint, eyes, closedStamps } = built
+    const key = [blink, open, spread, lookX, lookY, mood.smile, mood.shy]
+      .map((v) => (typeof v === 'number' ? v.toFixed(3) : v))
+      .join('|')
     if (key === lastKey) return
     lastKey = key
-    const talking = open > rig.mouth.shut
+    const openStart = Math.min(0.02, rig.mouth.shut * 0.4)
+    const openFull = Math.max(0.14, rig.mouth.shut * 2.4)
+    const talking = open > openStart
+    const wipeAlpha = talking ? smooth(openStart, openFull, open) : 0
     const lift = cornerLift(rig.mouth)
     paint.clearRect(0, 0, rig.width, rig.height)
-    const plate = talking ? (closed ? plates.wipedClosed : plates.wiped) : closed ? plates.restClosed : plates.rest
-    paint.drawImage(plate, 0, 0)
-    if (talking) {
-      drawMouth(paint, rig.mouth, Math.min(1, (open - rig.mouth.shut) / (1 - rig.mouth.shut)), mood.smile, lift)
-    } else if (mood.smile > 0) {
-      // The picture's own mouth fades out under the drawn smile instead of popping.
+    paint.drawImage(plates.rest, 0, 0)
+    if (wipeAlpha > 0) {
       paint.save()
-      paint.globalAlpha = Math.min(1, mood.smile * 2.5)
-      paint.drawImage(closed ? plates.wipedClosed : plates.wiped, 0, 0)
-      drawSmileLine(paint, rig.mouth, mood.smile)
+      clipMouthWipe(paint, rig.mouth)
+      paint.globalAlpha = wipeAlpha
+      paint.drawImage(plates.wiped, 0, 0)
       paint.restore()
     }
-    if (!closed) {
-      const gy = -Math.hypot(lookX, lookY) * 2.4 * (rig.body.faceScale / 230)
-      rig.brows.forEach((brow, i) => {
-        const box = brows[i]
-        if (!box.w || !box.h || !gy) return
-        const region = paint.getImageData(box.x0, box.y0, box.w, box.h)
-        warpBrow(region, box, brow, gy)
-        paint.putImageData(region, box.x0, box.y0)
-      })
-      const dx = lookX * rig.eyeReach.x
-      const dy = -lookY * rig.eyeReach.y
-      const drop = lidDrop(mood)
-      for (const eye of eyes) {
-        const region = paint.getImageData(eye.x0, eye.y0, eye.w, eye.h)
-        placeEye(region, eye, dx, dy, drop)
-        paint.putImageData(region, eye.x0, eye.y0)
+    if (talking) {
+      const amount = clamp((open - openStart) / (1 - openStart), 0, 1)
+      const mouthAlpha = smooth(openStart, openStart + 0.055, open)
+      paint.globalAlpha = mouthAlpha
+      if (mouths.length) drawMouthFrames(paint, mouths, amount)
+      else drawMouth(paint, rig.mouth, amount, mood.smile, lift, mouthStyle, spread)
+      paint.globalAlpha = 1
+    } else if (mood.smile > 0) {
+      if (patches.smile) {
+        // The model's mouth fades in over the picture's own closed mouth.
+        paint.globalAlpha = Math.min(1, mood.smile * 2.5)
+        paint.drawImage(patches.smile, 0, 0)
+        paint.globalAlpha = 1
+      } else {
+        // The picture's own mouth fades out under the drawn smile instead of popping.
+        paint.save()
+        clipMouthWipe(paint, rig.mouth)
+        paint.globalAlpha = Math.min(1, mood.smile * 2.5)
+        paint.drawImage(plates.wiped, 0, 0)
+        paint.restore()
+        paint.save()
+        paint.globalAlpha = Math.min(1, mood.smile * 2.5)
+        drawSmileLine(paint, rig.mouth, mood.smile, mouthStyle)
+        paint.restore()
       }
     }
-    drawBlush(paint, built.blush, mood.shy)
+    // No image-space brow warp: pulling the stroke leaves a ghost of the old brow.
+    const dx = lookX * rig.eyeReach.x
+    const dy = -lookY * rig.eyeReach.y
+    const drop = lidDrop(mood)
+    for (const eye of eyes) {
+      const region = paint.getImageData(eye.x0, eye.y0, eye.w, eye.h)
+      placeEye(region, eye, dx, dy, drop)
+      paint.putImageData(region, eye.x0, eye.y0)
+    }
+    if (blink > 0) {
+      // The generated closed-eye picture, only inside the eyelids, so the
+      // rest of the face and the current gaze stay put.
+      const closedPlate = talking ? plates.wipedClosed : plates.restClosed
+      paint.save()
+      paint.beginPath()
+      for (const stamp of closedStamps) {
+        stamp.forEach((p, i) => (i ? paint.lineTo(p.x, p.y) : paint.moveTo(p.x, p.y)))
+        paint.closePath()
+      }
+      paint.clip()
+      paint.globalAlpha = blink
+      paint.drawImage(closedPlate, 0, 0)
+      paint.restore()
+    }
+    if (patches.shy && mood.shy > 0) {
+      paint.globalAlpha = mood.shy
+      paint.drawImage(patches.shy, 0, 0)
+      paint.globalAlpha = 1
+    } else {
+      drawBlush(paint, built.blush, mood.shy)
+    }
     renderer.upload(built.scratch)
   }
 
@@ -180,12 +313,20 @@ export function createFaceRuntime(
     const mood = expression.step(dt)
     motion.setShy(mood.shy)
     if (frozen) {
-      composite(false, 0, frozen.lookX, frozen.lookY, mood)
+      composite(0, 0, frozen.lookX, frozen.lookY, mood, 0)
       deform(built.mesh, built.rig.body, frozen, built.positions)
     } else {
       const open = mouthSource ? mouthSource() : mouthOpen
-      const { pose, eyesClosed } = motion.step(dt, open)
-      composite(eyesClosed, open, pose.lookX, pose.lookY, mood)
+      // Only real audio speech drives head nods & hair sway; manual preview sliders move just the mouth.
+      const { pose, blink } = motion.step(dt, mouthSource ? open : 0)
+      const rawSpread = mouthShapeSource
+        ? mouthShapeSource()
+        : mouthSource
+          ? fbm(pose.t * 2.2, 7) * 0.28 * clamp(open, 0, 1)
+          : 0
+      mouthSpread += (rawSpread - mouthSpread) * Math.min(1, Math.max(0.05, dt * 16))
+      if (Math.abs(mouthSpread) < 0.001 && rawSpread === 0) mouthSpread = 0
+      composite(open, mouthSpread, pose.lookX, pose.lookY, mood, blink)
       deform(built.mesh, built.rig.body, pose, built.positions)
     }
     renderer.draw(built.positions)
@@ -200,12 +341,16 @@ export function createFaceRuntime(
       -((e.clientY - rect.top) / rect.height - 0.38) * 2.6,
     )
   }
-  function onLeave(): void {
-    motion.setLookTarget(0, 0)
+  function onWindowOut(e: MouseEvent): void {
+    if (e.relatedTarget) return
+    const x = e.clientX
+    const y = e.clientY
+    if (x > 0 && y > 0 && x < window.innerWidth && y < window.innerHeight) return
+    motion.pointerLeft()
   }
   if (options.followPointer !== false) {
     window.addEventListener('pointermove', onPointer)
-    document.documentElement.addEventListener('pointerleave', onLeave)
+    window.addEventListener('mouseout', onWindowOut)
   }
   raf = requestAnimationFrame(frame)
 
@@ -214,11 +359,14 @@ export function createFaceRuntime(
     setMouthOpen: (value) => {
       mouthOpen = Math.min(1, Math.max(0, value))
     },
-    setMouthSource: (source) => {
+    setMouthSource: (source, shapeSource = null) => {
       mouthSource = source
+      mouthShapeSource = shapeSource
     },
     resetTalk: () => motion.resetTalk(),
     blink: () => motion.blinkNow(),
+    setAutoBlink: (enabled) => motion.setAutoBlink(enabled),
+    setBlinkHold: (value) => motion.setBlinkHold(value),
     setExpression: (id, weight) => expression.set(id, weight),
     shake: () => motion.shake(),
     freeze: (pose) => {
@@ -233,7 +381,7 @@ export function createFaceRuntime(
     destroy: () => {
       cancelAnimationFrame(raf)
       window.removeEventListener('pointermove', onPointer)
-      document.documentElement.removeEventListener('pointerleave', onLeave)
+      window.removeEventListener('mouseout', onWindowOut)
       renderer.destroy()
     },
   }

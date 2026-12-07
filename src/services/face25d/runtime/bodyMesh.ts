@@ -28,6 +28,10 @@ export interface Pose {
   t: number
   lookX: number
   lookY: number
+  /** 1 = full idle wander; softer while the pointer steers, never fully off. */
+  idle: number
+  /** Brow lift 0..~0.7 from gaze, pointer speed and arrival flash. */
+  brow: number
 }
 
 export const REST_POSE: Pose = {
@@ -41,6 +45,8 @@ export const REST_POSE: Pose = {
   t: 0,
   lookX: 0,
   lookY: 0,
+  idle: 1,
+  brow: 0,
 }
 
 /**
@@ -153,6 +159,27 @@ export function bodyAt(body: BodySpec, x: number, y: number, pose: Pose): [numbe
   return [dx, dy]
 }
 
+/**
+ * The 2.5D turn applied inside the rigid head transform.
+ *
+ * A flat picture that only slides sideways reads as a floating cut-out. Turning
+ * narrows the head a little and swings the middle of the face (`leadX`) further
+ * than the outline, so the far cheek closes and the face aims at the pointer.
+ * A nod compresses the head vertically and lifts the face against the crown.
+ * Both `sy` and `sp` are the sines of the yaw and pitch the motion produces.
+ */
+export function headWarp(body: BodySpec, sy: number, sp: number, x: number, y: number): [number, number] {
+  const { centerX: CX, neckY: N, faceScale: s } = body
+  const faceY = N - 0.36 * s
+  const u = (x - CX) / (0.95 * s)
+  const v = (y - faceY) / (0.72 * s)
+  const leadX = Math.max(0, 1 - Math.min(1, u * u))
+  const leadY = Math.max(0, 1 - Math.min(1, v * v))
+  const X = CX + (x - CX) * (1 - 0.25 * Math.abs(sy)) + 0.22 * s * sy * leadX
+  const Y = faceY + (y - faceY) * (1 - 0.15 * Math.abs(sp)) - 0.15 * s * sp * leadY
+  return [X, Y]
+}
+
 /** Writes the posed vertex positions into `out`. */
 export function deform(mesh: BodyMesh, body: BodySpec, pose: Pose, out: Float32Array): void {
   const { centerX: CX, neckY: N, bottomY: B, faceScale: s } = body
@@ -170,7 +197,7 @@ export function deform(mesh: BodyMesh, body: BodySpec, pose: Pose, out: Float32A
   // One shift for the whole face, so the mouth stays on the nose when the head moves.
   const shiftX = 0.7 * sy * s
   const shiftY = -0.08 * sp * 0.913 * s
-  const wind = Math.sin(pose.t * 1.15) * 11 + Math.sin(pose.t * 2.35 + 0.6) * 4
+  const wind = (Math.sin(pose.t * 1.15) * 11 + Math.sin(pose.t * 2.35 + 0.6) * 4) * pose.idle
   const hx = (pose.hairX + wind) * k
   const headTop = N - 0.01 * s
   const headBottom = N + 0.57 * s
@@ -190,8 +217,9 @@ export function deform(mesh: BodyMesh, body: BodySpec, pose: Pose, out: Float32A
     if (wh > 0) {
       const ddx = x + shiftX - CX
       const ddy = y + shiftY - N
-      const hx0 = CX + ddx * cr - ddy * sr
-      const hy0 = N + ddx * sr + ddy * cr
+      const rigidX = CX + ddx * cr - ddy * sr
+      const rigidY = N + ddx * sr + ddy * cr
+      const [hx0, hy0] = headWarp(body, sy, sp, rigidX, rigidY)
       X = X * (1 - wh) + (hx0 + neck[0]) * wh
       Y = Y * (1 - wh) + (hy0 + neck[1]) * wh
     }

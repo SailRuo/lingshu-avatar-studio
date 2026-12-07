@@ -8,11 +8,18 @@ const props = withDefaults(
     rig: FaceRig
     rest: HTMLCanvasElement
     restClosed: HTMLCanvasElement
+    /** Optional model-made expression pictures; absent means drawn procedurally. */
+    smile?: HTMLCanvasElement | null
+    shy?: HTMLCanvasElement | null
+    /** Optional model-made speaking mouths, one per openness; absent means drawn. */
+    mouths?: Array<{ open: number; image: HTMLCanvasElement }> | null
     background?: string
     /** Mouth openness 0..1 when nothing drives it from audio. */
     mouthOpen?: number
+    /** Automatic blinking; turn off until a closed-eye plate is ready. */
+    autoBlink?: boolean
   }>(),
-  { background: 'transparent', mouthOpen: 0 },
+  { background: 'transparent', mouthOpen: 0, smile: null, shy: null, mouths: null, autoBlink: true },
 )
 
 const canvas = ref<HTMLCanvasElement | null>(null)
@@ -21,9 +28,21 @@ const error = ref('')
 let pending = 0
 
 onMounted(() => {
+  // Recreate the player when this file reloads; a running loop keeps the old one.
   if (!canvas.value) return
   try {
-    runtime.value = createFaceRuntime(canvas.value, props.rig, { rest: props.rest, restClosed: props.restClosed })
+    runtime.value = createFaceRuntime(
+      canvas.value,
+      props.rig,
+      {
+        rest: props.rest,
+        restClosed: props.restClosed,
+        smile: props.smile ?? undefined,
+        shy: props.shy ?? undefined,
+        mouths: props.mouths ?? undefined,
+      },
+      { autoBlink: props.autoBlink },
+    )
     runtime.value.setMouthOpen(props.mouthOpen)
   } catch (err) {
     error.value = err instanceof Error ? err.message : '角色显示失败'
@@ -32,16 +51,31 @@ onMounted(() => {
 
 // Rebuilding the eye layers takes tens of milliseconds, so drags are batched.
 watch(
-  () => [props.rig, props.rest, props.restClosed] as const,
-  ([rig, rest, restClosed]) => {
+  () => [props.rig, props.rest, props.restClosed, props.smile, props.shy, props.mouths] as const,
+  ([rig, rest, restClosed, smile, shy, mouths]) => {
     window.clearTimeout(pending)
-    pending = window.setTimeout(() => runtime.value?.update(rig, { rest, restClosed }), 80)
+    pending = window.setTimeout(
+      () =>
+        runtime.value?.update(rig, {
+          rest,
+          restClosed,
+          smile: smile ?? undefined,
+          shy: shy ?? undefined,
+          mouths: mouths ?? undefined,
+        }),
+      80,
+    )
   },
 )
 
 watch(
   () => props.mouthOpen,
   (value) => runtime.value?.setMouthOpen(value),
+)
+
+watch(
+  () => props.autoBlink,
+  (value) => runtime.value?.setAutoBlink(value),
 )
 
 onBeforeUnmount(() => {

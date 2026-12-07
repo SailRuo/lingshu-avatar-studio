@@ -1,5 +1,8 @@
-import { mixRgb, type Rgb } from '../pixels'
+import { cheekSpots } from '../expressionGeometry'
+import { clamp } from '../math'
+import { mixRgb, parseRgb, type Rgb } from '../pixels'
 import type { FaceRig, MouthSpec, Pixels } from '../types'
+import type { MouthStyle } from './mouth'
 
 export type ExpressionId = 'neutral' | 'smile' | 'shy'
 
@@ -42,20 +45,71 @@ export function cornerLift(mouth: MouthSpec): number {
 }
 
 /** The closed mouth as a line whose ends turn up with `smile` (0..1). */
-export function drawSmileLine(g: CanvasRenderingContext2D, mouth: MouthSpec, smile: number): void {
+export function drawSmileLine(
+  g: CanvasRenderingContext2D,
+  mouth: MouthSpec,
+  smile: number,
+  style?: MouthStyle,
+): void {
   const { left, right, range, colors } = mouth
   const width = Math.hypot(right.x - left.x, right.y - left.y)
   const lift = cornerLift(mouth) * smile
+  const baseW = Math.max(1.2, range.h[1] / 14)
+  const lineRgb = parseRgb(colors.line) ?? [105, 66, 66]
   g.save()
   g.translate((left.x + right.x) / 2, (left.y + right.y) / 2)
   g.rotate(Math.atan2(right.y - left.y, right.x - left.x))
-  g.beginPath()
-  g.moveTo(-width / 2, -lift * 0.6)
-  g.quadraticCurveTo(0, lift * 1.4, width / 2, -lift * 0.6)
-  g.strokeStyle = colors.line
+
+  // Keep painted lower lip visible when smiling on full-lipped characters.
+  if (style?.lowerLipPatch && style.lipPresence > 0.14) {
+    const patch = style.lowerLipPatch
+    const slices = 16
+    const sliceW = patch.width / slices
+    const span = width * 1.12
+    const destW = span / slices
+    g.globalAlpha = clamp((style.lipPresence - 0.14) / 0.35, 0, 1)
+    for (let i = 0; i < slices; i++) {
+      const t = (i + 0.5) / slices
+      const mt = 1 - t
+      const y = mt * mt * -lift * 0.6 + 2 * mt * t * (lift * 1.4) + t * t * -lift * 0.6
+      g.drawImage(
+        patch,
+        i * sliceW,
+        0,
+        sliceW + 0.5,
+        patch.height,
+        (t - 0.5) * span - destW * 0.5,
+        y - 1,
+        destW * 1.05,
+        patch.height,
+      )
+    }
+    g.globalAlpha = 1
+  }
+
+  // Tapered closed smile line: crisp across the middle, tapering softly at the corners.
+  const steps = 16
   g.lineCap = 'round'
-  g.lineWidth = Math.max(1.2, range.h[1] / 14)
-  g.stroke()
+  for (let i = 0; i < steps; i++) {
+    const t0 = i / steps
+    const t1 = (i + 1) / steps
+    const pt = (t: number) => {
+      const mt = 1 - t
+      return {
+        x: (t - 0.5) * width,
+        y: mt * mt * -lift * 0.6 + 2 * mt * t * (lift * 1.4) + t * t * -lift * 0.6,
+      }
+    }
+    const a = pt(t0)
+    const b = pt(t1)
+    const mid = Math.sin(((t0 + t1) * 0.5) * Math.PI)
+    g.beginPath()
+    g.moveTo(a.x, a.y)
+    g.lineTo(b.x, b.y)
+    g.strokeStyle = rgba(lineRgb, 0.5 + 0.45 * mid)
+    g.lineWidth = baseW * (0.45 + 0.65 * mid)
+    g.stroke()
+  }
   g.restore()
 }
 
@@ -71,22 +125,13 @@ const BLUSH_PINK: Rgb = [255, 105, 125]
 
 /** One cheek patch under each eye, tinted from the skin it sits on. */
 export function blushSpots(rig: FaceRig, pixels: Pixels): BlushSpot[] {
-  if (rig.eyes.length < 2) return []
-  const boxes = rig.eyes.map((eye) => {
-    const xs = eye.opening.map((p) => p.x)
-    const ys = eye.opening.map((p) => p.y)
-    return { x0: Math.min(...xs), x1: Math.max(...xs), y1: Math.max(...ys) }
-  })
-  const centers = boxes.map((b) => (b.x0 + b.x1) / 2)
-  const gap = Math.abs(centers[1] - centers[0])
-  const mid = (centers[0] + centers[1]) / 2
-  return boxes.map((b, i) => {
-    const out = Math.sign(centers[i] - mid) || 1
-    const x = centers[i] + out * 0.1 * gap
-    const y = b.y1 + 0.17 * gap
-    const rx = 0.55 * (b.x1 - b.x0)
-    return { x, y, rx, ry: rx * 0.45, color: mixRgb(skinNear(pixels, x, y, rx * 0.4), BLUSH_PINK, 0.65) }
-  })
+  return cheekSpots(rig).map((spot) => ({
+    x: spot.cx,
+    y: spot.cy,
+    rx: spot.rx,
+    ry: spot.ry,
+    color: mixRgb(skinNear(pixels, spot.cx, spot.cy, spot.rx * 0.4), BLUSH_PINK, 0.65),
+  }))
 }
 
 function skinNear(pixels: Pixels, cx: number, cy: number, r: number): Rgb {
