@@ -2,35 +2,27 @@
 import { onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import {
-  ArrowRight,
   ChevronRight,
   Image,
   ImageUp,
   KeyRound,
-  Plus,
   ScanFace,
   Sparkles,
-  Trash2,
   Upload,
   Volume2,
 } from 'lucide-vue-next'
-import type { CharacterMeta } from '../types/character'
-import { useCharacterStore } from '../stores/useCharacterStore'
 import { useProviderStore } from '../stores/useProviderStore'
 import { useUiStore } from '../stores/useUiStore'
 import { providerNeedsUserProxy } from '../services/platform/runtime'
 import { importCharacterZip } from '../services/pack/importZip'
+import { characterRepo } from '../services/storage/characterRepo'
 import BaseButton from '../components/ui/BaseButton.vue'
-import EmptyState from '../components/ui/EmptyState.vue'
-import Modal from '../components/ui/Modal.vue'
 
 const router = useRouter()
-const characters = useCharacterStore()
 const providers = useProviderStore()
 const ui = useUiStore()
 
 const fileInput = ref<HTMLInputElement | null>(null)
-const deleteTarget = ref<CharacterMeta | null>(null)
 const importing = ref(false)
 const heroImageFailed = ref(false)
 
@@ -48,14 +40,6 @@ function roleLabel(role: (typeof roles)[number]['id']): string {
   return model ? `${provider.label} · ${model}` : provider.label
 }
 
-function tierLabel(tier: CharacterMeta['tier']): string {
-  return tier === 'face25d' ? '一图生成' : '旧版'
-}
-
-function formatDate(ts: number): string {
-  return new Date(ts).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' })
-}
-
 async function onImport(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -64,7 +48,7 @@ async function onImport(event: Event) {
   importing.value = true
   try {
     const record = await importCharacterZip(file)
-    await characters.save(record)
+    await characterRepo.save(record)
     ui.notify('角色包已导入', 'success')
     router.push(`/character/${record.id}`)
   } catch (err) {
@@ -74,15 +58,8 @@ async function onImport(event: Event) {
   }
 }
 
-async function confirmDelete() {
-  if (!deleteTarget.value) return
-  await characters.remove(deleteTarget.value.id)
-  ui.notify('角色已删除', 'success')
-  deleteTarget.value = null
-}
-
 onMounted(async () => {
-  await Promise.all([characters.load(), providers.refreshKeyPresence()])
+  await providers.refreshKeyPresence()
 })
 </script>
 
@@ -156,7 +133,7 @@ onMounted(async () => {
       <div class="readiness-head">
         <div>
           <p class="av-kicker">Connection</p>
-          <h2 class="section-title">创作链路</h2>
+          <h2 class="section-title">服务配置</h2>
         </div>
         <RouterLink to="/settings/providers" class="readiness-link">
           管理服务商 <ChevronRight :size="14" />
@@ -180,74 +157,6 @@ onMounted(async () => {
       </div>
     </section>
 
-    <section class="library">
-      <div class="library-head">
-        <div>
-          <p class="av-kicker">Local library</p>
-          <h2 class="section-title">你的角色</h2>
-        </div>
-        <div class="library-actions">
-          <BaseButton size="sm" @click="fileInput?.click()">
-            <template #icon><Upload :size="14" /></template>
-            导入
-          </BaseButton>
-          <RouterLink to="/create">
-            <BaseButton size="sm" variant="primary">
-              <template #icon><Plus :size="14" /></template>
-              新建
-            </BaseButton>
-          </RouterLink>
-        </div>
-      </div>
-
-      <div v-if="characters.loading" class="library-loading">
-        <span v-for="index in 3" :key="index" class="loading-card" />
-      </div>
-
-      <EmptyState
-        v-else-if="!characters.characters.length"
-        title="还没有角色"
-        description="选一张正脸立绘或照片，确认一下五官，TA 就能开口说话。"
-      >
-        <RouterLink to="/create">
-          <BaseButton variant="primary">
-            <template #icon><Sparkles :size="15" /></template>
-            创建第一个角色
-          </BaseButton>
-        </RouterLink>
-      </EmptyState>
-
-      <div v-else class="character-grid">
-        <RouterLink
-          v-for="character in characters.characters"
-          :key="character.id"
-          :to="`/character/${character.id}`"
-          class="character-card"
-        >
-          <div class="character-thumb">
-            <img v-if="character.thumbnailUrl" :src="character.thumbnailUrl" :alt="character.name" />
-            <span v-else class="character-placeholder"><Sparkles :size="22" /></span>
-            <span class="tier-badge">{{ tierLabel(character.tier) }}</span>
-          </div>
-          <div class="character-meta">
-            <div>
-              <h3 class="character-name">{{ character.name }}</h3>
-              <p class="character-date">{{ formatDate(character.updatedAt) }} 更新</p>
-            </div>
-            <span class="character-enter"><ArrowRight :size="15" /></span>
-          </div>
-          <button
-            type="button"
-            class="character-delete"
-            :aria-label="`删除 ${character.name}`"
-            @click.prevent.stop="deleteTarget = character"
-          >
-            <Trash2 :size="14" />
-          </button>
-        </RouterLink>
-      </div>
-    </section>
-
     <input
       ref="fileInput"
       type="file"
@@ -255,16 +164,6 @@ onMounted(async () => {
       class="hidden-input"
       @change="onImport"
     />
-
-    <Modal :open="!!deleteTarget" title="删除角色" width="420px" @close="deleteTarget = null">
-      <p class="delete-copy">
-        确定删除「{{ deleteTarget?.name }}」吗？图层、绑定与人设会一起从本机移除，无法撤销。
-      </p>
-      <template #footer>
-        <BaseButton size="sm" @click="deleteTarget = null">取消</BaseButton>
-        <BaseButton size="sm" variant="danger" @click="confirmDelete">删除</BaseButton>
-      </template>
-    </Modal>
 
     <div v-if="importing" class="importing-mask">正在导入角色包…</div>
   </div>
@@ -535,8 +434,7 @@ onMounted(async () => {
   margin-top: 4px;
 }
 
-.readiness-head,
-.library-head {
+.readiness-head {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
@@ -630,153 +528,8 @@ onMounted(async () => {
   color: var(--av-success);
 }
 
-.library-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.character-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px;
-}
-
-.character-card {
-  position: relative;
-  overflow: hidden;
-  border-radius: var(--av-radius);
-  border: 1px solid var(--av-border);
-  background: var(--av-panel);
-  transition: transform 170ms ease, border-color 170ms ease, box-shadow 170ms ease;
-}
-
-.character-card:hover {
-  transform: translateY(-3px);
-  border-color: rgba(224, 164, 92, 0.28);
-  box-shadow: 0 24px 50px rgba(0, 0, 0, 0.25);
-}
-
-.character-thumb {
-  position: relative;
-  aspect-ratio: 4 / 5;
-  overflow: hidden;
-  background:
-    radial-gradient(circle at 50% 40%, rgba(224, 164, 92, 0.12), transparent 50%),
-    linear-gradient(180deg, #121a27, #0b1018);
-}
-
-.character-thumb img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center 18%;
-  transition: transform 400ms ease;
-}
-
-.character-card:hover .character-thumb img {
-  transform: scale(1.025);
-}
-
-.character-placeholder {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--av-faint);
-}
-
-.tier-badge {
-  position: absolute;
-  left: 12px;
-  top: 12px;
-  padding: 4px 9px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(8, 12, 19, 0.62);
-  backdrop-filter: blur(8px);
-  color: var(--av-text-soft);
-  font-size: 10px;
-}
-
-.character-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 13px 15px 15px;
-}
-
-.character-name {
-  font-family: var(--av-font-serif);
-  font-size: 17px;
-}
-
-.character-date {
-  color: var(--av-faint);
-  font-size: 10px;
-  margin-top: 2px;
-}
-
-.character-enter {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 999px;
-  border: 1px solid var(--av-border);
-  color: var(--av-muted);
-}
-
-.character-delete {
-  position: absolute;
-  right: 11px;
-  top: 11px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: rgba(8, 12, 19, 0.55);
-  color: var(--av-muted);
-  opacity: 0;
-  transition: opacity 150ms ease, color 150ms ease;
-}
-
-.character-card:hover .character-delete {
-  opacity: 1;
-}
-
-.character-delete:hover {
-  color: var(--av-danger);
-}
-
-.library-loading {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 18px;
-}
-
-.loading-card {
-  aspect-ratio: 4 / 5;
-  border-radius: var(--av-radius);
-  border: 1px solid var(--av-border);
-  background: linear-gradient(100deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.03));
-  background-size: 200% 100%;
-  animation: shimmer 1.5s infinite linear;
-}
-
 .hidden-input {
   display: none;
-}
-
-.delete-copy {
-  color: var(--av-text-soft);
-  font-size: 13px;
-  line-height: 1.7;
 }
 
 .importing-mask {
@@ -820,12 +573,6 @@ onMounted(async () => {
   }
 }
 
-@keyframes shimmer {
-  to {
-    background-position: -200% 0;
-  }
-}
-
 @media (max-width: 980px) {
   .hero {
     grid-template-columns: 1fr;
@@ -840,17 +587,10 @@ onMounted(async () => {
   .readiness-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-
-  .character-grid,
-  .library-loading {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 @media (max-width: 560px) {
-  .readiness-grid,
-  .character-grid,
-  .library-loading {
+  .readiness-grid {
     grid-template-columns: 1fr;
   }
 

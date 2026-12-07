@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { KeyRound, Settings, ShieldCheck, Sparkles } from 'lucide-vue-next'
+import { KeyRound, Settings, ShieldCheck, Sparkles, Users } from 'lucide-vue-next'
 import { useProviderStore } from '../../stores/useProviderStore'
 
 const route = useRoute()
@@ -9,6 +9,7 @@ const providerStore = useProviderStore()
 
 const nav = [
   { label: '工作室', to: '/', icon: Sparkles },
+  { label: '角色库', to: '/library', icon: Users },
   { label: '服务商', to: '/settings/providers', icon: KeyRound },
   { label: '设置', to: '/settings/general', icon: Settings },
 ]
@@ -29,9 +30,6 @@ function isActive(to: string): boolean {
     <header class="shell-header" data-tauri-drag-region="deep">
       <div class="shell-inner">
         <RouterLink to="/" class="brand" aria-label="Avatar Studio 首页">
-          <span class="brand-mark" aria-hidden="true">
-            <span class="brand-mark-eyes" />
-          </span>
           <span class="brand-text">
             <span class="brand-name">Avatar Studio</span>
             <span class="brand-sub">2D 数字人工作室</span>
@@ -81,8 +79,8 @@ function isActive(to: string): boolean {
 }
 
 .shell-inner {
-  width: min(var(--av-max), calc(100% - 48px));
-  margin: 0 auto;
+  width: 100%;
+  padding: 0 24px;
   height: 70px;
   display: flex;
   align-items: center;
@@ -92,32 +90,7 @@ function isActive(to: string): boolean {
 .brand {
   display: flex;
   align-items: center;
-  gap: 12px;
   flex-shrink: 0;
-}
-
-.brand-mark {
-  position: relative;
-  width: 35px;
-  height: 35px;
-  border-radius: 12px;
-  background:
-    radial-gradient(circle at 32% 24%, rgba(255, 255, 255, 0.34), transparent 32%),
-    linear-gradient(145deg, #e5b574, #b97738 62%, #6d4422);
-  box-shadow: 0 8px 22px rgba(224, 164, 92, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.3);
-}
-
-.brand-mark-eyes {
-  position: absolute;
-  left: 10px;
-  top: 14px;
-  width: 15px;
-  height: 6px;
-  border-radius: 999px;
-  background:
-    radial-gradient(circle at 22% 50%, #2a1a0d 0 2px, transparent 2.5px),
-    radial-gradient(circle at 78% 50%, #2a1a0d 0 2px, transparent 2.5px);
-  opacity: 0.85;
 }
 
 .brand-text {
@@ -193,9 +166,9 @@ function isActive(to: string): boolean {
 
 @media (max-width: 820px) {
   .shell-inner {
-    width: calc(100% - 28px);
+    width: 100%;
     height: auto;
-    padding: 13px 0;
+    padding: 13px 24px;
     flex-wrap: wrap;
     gap: 12px 18px;
   }

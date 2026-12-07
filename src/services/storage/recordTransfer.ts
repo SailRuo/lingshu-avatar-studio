@@ -41,7 +41,8 @@ export async function toStoredCharacter(
     manifest: jsonClone(record.manifest),
     rig: jsonClone(record.rig),
     persona: jsonClone(record.persona),
-    thumbnail,
+    // A thumbnail with no bytes would show up as a broken card picture.
+    thumbnail: thumbnail && thumbnail.data.byteLength ? thumbnail : null,
     layers,
   }
 }

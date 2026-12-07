@@ -19,7 +19,9 @@ function nativeDatabase() {
   return getPlatform().db
 }
 
-function thumbnailUrl(data: Uint8Array, mime: string | null): string {
+function thumbnailUrl(data: Uint8Array, mime: string | null): string | undefined {
+  // An earlier build could store a thumbnail with no bytes, which renders as a broken picture.
+  if (!data.byteLength) return undefined
   const copy = new Uint8Array(data.byteLength)
   copy.set(data)
   return URL.createObjectURL(new Blob([copy.buffer], { type: mime || 'image/png' }))
@@ -82,12 +84,13 @@ export const characterRepo = {
   },
 
   toMeta(record: AnyCharacterRecord): CharacterMeta {
+    const thumbnail = record.thumbnail
     return {
       id: record.id,
       name: record.name,
       tier: record.manifest.tier,
       updatedAt: record.updatedAt,
-      thumbnailUrl: record.thumbnail ? URL.createObjectURL(record.thumbnail) : undefined,
+      thumbnailUrl: thumbnail && thumbnail.size ? URL.createObjectURL(thumbnail) : undefined,
     }
   },
 }

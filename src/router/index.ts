@@ -1,5 +1,6 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import HomeView from '../views/HomeView.vue'
+import CharacterLibraryView from '../views/CharacterLibraryView.vue'
 import CreateFromImageView from '../views/CreateFromImageView.vue'
 import FaceCharacterView from '../views/FaceCharacterView.vue'
 import CharacterEditView from '../views/CharacterEditView.vue'
@@ -12,6 +13,7 @@ const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     { path: '/', name: 'home', component: HomeView },
+    { path: '/library', name: 'library', component: CharacterLibraryView },
     { path: '/create', name: 'create', component: CreateFromImageView },
     { path: '/create/image', redirect: (to) => ({ name: 'create', query: to.query }) },
     { path: '/character/:id', redirect: (to) => ({ name: 'face-character', params: to.params }) },
