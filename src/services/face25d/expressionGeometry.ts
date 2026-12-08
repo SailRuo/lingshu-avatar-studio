@@ -1,5 +1,17 @@
 import type { Ellipse, FaceRig } from './types'
 
+export type ExpressionKind = 'smile' | 'shy' | 'surprise' | 'sad' | 'angry'
+
+export const EXPRESSION_KINDS: ExpressionKind[] = ['smile', 'shy', 'surprise', 'sad', 'angry']
+
+export const EXPRESSION_LABELS: Record<ExpressionKind, string> = {
+  smile: '微笑',
+  shy: '害羞',
+  surprise: '惊讶',
+  sad: '难过',
+  angry: '生气',
+}
+
 /**
  * Where each expression is allowed to change the picture.
  *
@@ -12,6 +24,8 @@ export interface ExpressionAreas {
   mouth: Ellipse
   /** One blush patch under each eye. */
   cheeks: Ellipse[]
+  /** One patch per brow, wide enough for it to move and tilt. */
+  brows: Ellipse[]
 }
 
 /** Cheek centres as the procedural blush places them, before any widening. */
@@ -54,7 +68,29 @@ export function expressionAreas(rig: FaceRig): ExpressionAreas {
     rx: spot.rx * 1.5,
     ry: spot.ry * 1.8,
   }))
-  return { mouth, cheeks }
+  const brows = rig.brows.map((brow) => ({
+    ...brow,
+    // A brow that tilts or lifts leaves its old place, so the patch covers both.
+    rx: brow.rx * 1.35,
+    ry: brow.ry * 2.4,
+  }))
+  return { mouth, cheeks, brows }
+}
+
+/** Everything an expression may repaint. */
+export function expressionTargets(kind: ExpressionKind, areas: ExpressionAreas): Ellipse[] {
+  return [...expressionMouthAreas(kind, areas), ...expressionSideAreas(kind, areas)]
+}
+
+/** The mouth part, which the runtime replaces while the character is talking. */
+export function expressionMouthAreas(kind: ExpressionKind, areas: ExpressionAreas): Ellipse[] {
+  return kind === 'shy' ? [] : [areas.mouth]
+}
+
+/** Brows and cheeks, which stay put whatever the mouth is doing. */
+export function expressionSideAreas(kind: ExpressionKind, areas: ExpressionAreas): Ellipse[] {
+  if (kind === 'smile') return []
+  return kind === 'shy' ? areas.cheeks : areas.brows
 }
 
 export function ellipseBox(e: Ellipse): { x: number; y: number; w: number; h: number } {

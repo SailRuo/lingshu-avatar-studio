@@ -1,32 +1,34 @@
-import { cheekSpots } from '../expressionGeometry'
+import { cheekSpots, EXPRESSION_KINDS, type ExpressionKind } from '../expressionGeometry'
 import { clamp } from '../math'
 import { mixRgb, parseRgb, type Rgb } from '../pixels'
 import type { FaceRig, MouthSpec, Pixels } from '../types'
 import type { MouthStyle } from './mouth'
 
-export type ExpressionId = 'neutral' | 'smile' | 'shy'
+export type ExpressionId = 'neutral' | ExpressionKind
 
-export interface ExpressionWeights {
-  smile: number
-  shy: number
-}
+export type ExpressionWeights = Record<ExpressionKind, number>
 
 /** Seconds for a weight to cover about two thirds of the way to its target. */
 const EASE = 0.08
 
+function noWeights(): ExpressionWeights {
+  return { smile: 0, shy: 0, surprise: 0, sad: 0, angry: 0 }
+}
+
 /** Eases the expression weights, so switching never jumps, even mid-sentence. */
 export class ExpressionState {
-  readonly current: ExpressionWeights = { smile: 0, shy: 0 }
-  private target: ExpressionWeights = { smile: 0, shy: 0 }
+  readonly current: ExpressionWeights = noWeights()
+  private target: ExpressionWeights = noWeights()
 
   set(id: ExpressionId, weight = 1): void {
-    const w = Math.min(1, Math.max(0, weight))
-    this.target = { smile: id === 'smile' ? w : 0, shy: id === 'shy' ? w : 0 }
+    const next = noWeights()
+    if (id !== 'neutral') next[id] = Math.min(1, Math.max(0, weight))
+    this.target = next
   }
 
   step(dt: number): ExpressionWeights {
     const k = 1 - Math.exp(-Math.max(0, dt) / EASE)
-    for (const key of ['smile', 'shy'] as const) {
+    for (const key of EXPRESSION_KINDS) {
       const next = this.current[key] + (this.target[key] - this.current[key]) * k
       this.current[key] = Math.abs(next - this.target[key]) < 0.002 ? this.target[key] : next
     }
@@ -36,7 +38,7 @@ export class ExpressionState {
 
 /** How far the upper lids come down, as a share of the eye height. */
 export function lidDrop(w: ExpressionWeights): number {
-  return 0.12 * w.smile + 0.1 * w.shy
+  return 0.12 * w.smile + 0.1 * w.shy + 0.16 * w.sad + 0.12 * w.angry
 }
 
 /** How far the mouth corners rise when smiling fully, in pixels. */

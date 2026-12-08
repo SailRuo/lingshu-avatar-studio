@@ -1,13 +1,13 @@
 import { z } from 'zod'
 import type {
   ClosedEyesSource,
-  ExpressionSource,
   FaceCharacterRecord,
   FaceLayerId,
   FaceManifest,
 } from '../../types/character'
 import type { Persona } from '../../types/persona'
 import { newId } from '../id'
+import { EXPRESSION_KINDS, type ExpressionKind } from './expressionGeometry'
 import { faceRigSchema } from './rig'
 import type { MouthFrameId } from './mouthFrames'
 import type { FaceRig } from './types'
@@ -19,6 +19,9 @@ const FACE_FILES: Record<FaceLayerId, string> = {
   restClosed: 'layers/restClosed.png',
   smile: 'layers/smile.png',
   shy: 'layers/shy.png',
+  surprise: 'layers/surprise.png',
+  sad: 'layers/sad.png',
+  angry: 'layers/angry.png',
   mouthSmall: 'layers/mouthSmall.png',
   mouthMid: 'layers/mouthMid.png',
   mouthWide: 'layers/mouthWide.png',
@@ -27,11 +30,14 @@ const FACE_FILES: Record<FaceLayerId, string> = {
 
 const MOUTH_LAYERS: MouthFrameId[] = ['mouthSmall', 'mouthMid', 'mouthWide']
 
+/** Kinds a record could carry before the surprise, sad and angry layers existed. */
+const OLD_KINDS: ExpressionKind[] = ['smile', 'shy']
+
 const expressionSourceSchema = z.enum(['generated', 'procedural'])
 
 export const faceManifestSchema = z.object({
   format: z.literal('lingshu-avatar'),
-  formatVersion: z.union([z.literal(2), z.literal(3), z.literal(4)]),
+  formatVersion: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5)]),
   kind: z.literal('face25d'),
   tier: z.literal('face25d'),
   id: z.string(),
@@ -44,7 +50,14 @@ export const faceManifestSchema = z.object({
     imageProviderId: z.string().optional(),
     imageModel: z.string().optional(),
     expressions: z
-      .object({ smile: expressionSourceSchema, shy: expressionSourceSchema })
+      .object({
+        smile: expressionSourceSchema,
+        shy: expressionSourceSchema,
+        surprise: expressionSourceSchema,
+        sad: expressionSourceSchema,
+        angry: expressionSourceSchema,
+      })
+      .partial()
       .optional(),
     mouth: expressionSourceSchema.optional(),
     pipelineVersion: z.string(),
@@ -54,6 +67,9 @@ export const faceManifestSchema = z.object({
     restClosed: z.string(),
     smile: z.string().optional(),
     shy: z.string().optional(),
+    surprise: z.string().optional(),
+    sad: z.string().optional(),
+    angry: z.string().optional(),
     mouthSmall: z.string().optional(),
     mouthMid: z.string().optional(),
     mouthWide: z.string().optional(),
@@ -74,19 +90,28 @@ export interface FaceRecordInput {
   rest: Blob
   restClosed: Blob
   /** Model-made expression pictures, when the character already has them. */
-  smile?: Blob
-  shy?: Blob
+  expressions?: Partial<Record<ExpressionKind, Blob>>
   /** Model-made speaking mouths, when the character already has them. */
   mouths?: Partial<Record<MouthFrameId, Blob>>
   source?: Blob
   thumbnail?: Blob
   closedEyes: ClosedEyesSource
-  expressions?: { smile: ExpressionSource; shy: ExpressionSource }
-  mouth?: ExpressionSource
   imageProviderId?: string
   imageModel?: string
   /** Rebuilding an existing character: keep its id, so it is replaced rather than duplicated. */
   replaces?: { id: string; createdAt: number }
+}
+
+/** The format version a set of pictures needs. */
+function versionFor(
+  expressions: Partial<Record<ExpressionKind, Blob>> | undefined,
+  mouths: Partial<Record<MouthFrameId, Blob>> | undefined,
+): FaceManifest['formatVersion'] {
+  const kinds = EXPRESSION_KINDS.filter((kind) => expressions?.[kind])
+  const hasMouths = MOUTH_LAYERS.some((layer) => Boolean(mouths?.[layer]))
+  if (kinds.some((kind) => !OLD_KINDS.includes(kind))) return 5
+  if (hasMouths) return 4
+  return kinds.length ? 3 : 2
 }
 
 export function buildFaceRecord(input: FaceRecordInput): FaceCharacterRecord {
@@ -94,11 +119,11 @@ export function buildFaceRecord(input: FaceRecordInput): FaceCharacterRecord {
   const now = Date.now()
   const createdAt = input.replaces?.createdAt ?? now
   const name = input.name.trim() || '未命名角色'
-  const hasExpressions = Boolean(input.smile || input.shy)
+  const kinds = EXPRESSION_KINDS.filter((kind) => input.expressions?.[kind])
   const hasMouths = MOUTH_LAYERS.some((layer) => Boolean(input.mouths?.[layer]))
   const manifest: FaceManifest = {
     format: 'lingshu-avatar',
-    formatVersion: hasMouths ? 4 : hasExpressions ? 3 : 2,
+    formatVersion: versionFor(input.expressions, input.mouths),
     kind: 'face25d',
     tier: 'face25d',
     id,
@@ -110,15 +135,18 @@ export function buildFaceRecord(input: FaceRecordInput): FaceCharacterRecord {
       closedEyes: input.closedEyes,
       imageProviderId: input.imageProviderId,
       imageModel: input.imageModel,
-      expressions: input.expressions,
-      mouth: input.mouth ?? (hasMouths ? 'generated' : undefined),
+      expressions: kinds.length ? Object.fromEntries(kinds.map((kind) => [kind, 'generated'])) : undefined,
+      mouth: hasMouths ? 'generated' : undefined,
       pipelineVersion: FACE_PIPELINE_VERSION,
     },
     files: {
       rest: FACE_FILES.rest,
       restClosed: FACE_FILES.restClosed,
-      smile: input.smile ? FACE_FILES.smile : undefined,
-      shy: input.shy ? FACE_FILES.shy : undefined,
+      smile: kinds.includes('smile') ? FACE_FILES.smile : undefined,
+      shy: kinds.includes('shy') ? FACE_FILES.shy : undefined,
+      surprise: kinds.includes('surprise') ? FACE_FILES.surprise : undefined,
+      sad: kinds.includes('sad') ? FACE_FILES.sad : undefined,
+      angry: kinds.includes('angry') ? FACE_FILES.angry : undefined,
       mouthSmall: input.mouths?.mouthSmall ? FACE_FILES.mouthSmall : undefined,
       mouthMid: input.mouths?.mouthMid ? FACE_FILES.mouthMid : undefined,
       mouthWide: input.mouths?.mouthWide ? FACE_FILES.mouthWide : undefined,
@@ -128,8 +156,7 @@ export function buildFaceRecord(input: FaceRecordInput): FaceCharacterRecord {
     },
   }
   const layers: FaceCharacterRecord['layers'] = { rest: input.rest, restClosed: input.restClosed }
-  if (input.smile) layers.smile = input.smile
-  if (input.shy) layers.shy = input.shy
+  for (const kind of kinds) layers[kind] = input.expressions![kind]
   for (const layer of MOUTH_LAYERS) {
     const blob = input.mouths?.[layer]
     if (blob) layers[layer] = blob
@@ -154,29 +181,28 @@ export function buildFaceRecord(input: FaceRecordInput): FaceCharacterRecord {
  */
 export function withExpressionLayers(
   record: FaceCharacterRecord,
-  art: { smile?: Blob; shy?: Blob },
+  art: Partial<Record<ExpressionKind, Blob>>,
 ): FaceCharacterRecord {
   const layers = { ...record.layers }
   const files = { ...record.manifest.files }
-  const expressions: { smile: ExpressionSource; shy: ExpressionSource } = {
-    smile: 'procedural',
-    shy: 'procedural',
-    ...record.manifest.provenance.expressions,
-  }
-  for (const kind of ['smile', 'shy'] as const) {
+  const expressions = { ...record.manifest.provenance.expressions }
+  let added = false
+  for (const kind of EXPRESSION_KINDS) {
     const blob = art[kind]
     if (!blob) continue
     layers[kind] = blob
     files[kind] = FACE_FILES[kind]
     expressions[kind] = 'generated'
+    added = true
   }
+  if (!added) return record
   const now = Date.now()
   return {
     ...record,
     layers,
     manifest: {
       ...record.manifest,
-      formatVersion: Math.max(record.manifest.formatVersion, 3) as 2 | 3 | 4,
+      formatVersion: versionFor(layers, layers),
       updatedAt: now,
       files,
       provenance: { ...record.manifest.provenance, expressions },
@@ -210,7 +236,7 @@ export function withMouthLayers(
     layers,
     manifest: {
       ...record.manifest,
-      formatVersion: 4,
+      formatVersion: Math.max(record.manifest.formatVersion, 4) as FaceManifest['formatVersion'],
       updatedAt: now,
       files,
       provenance: { ...record.manifest.provenance, mouth: 'generated' },
@@ -236,10 +262,10 @@ export function faceRecordFromFiles(
   const id = newId('chr')
   const now = Date.now()
   const layers: FaceCharacterRecord['layers'] = { rest, restClosed }
-  const smile = png(manifest.files.smile)
-  const shy = png(manifest.files.shy)
-  if (smile) layers.smile = smile
-  if (shy) layers.shy = shy
+  for (const kind of EXPRESSION_KINDS) {
+    const art = png(manifest.files[kind])
+    if (art) layers[kind] = art
+  }
   for (const layer of MOUTH_LAYERS) {
     const mouth = png(manifest.files[layer])
     if (mouth) layers[layer] = mouth

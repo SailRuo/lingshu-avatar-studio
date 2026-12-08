@@ -120,14 +120,13 @@ describe('mouth layers in the pack', () => {
       persona: persona(),
       rest: png(1),
       restClosed: png(2),
-      smile: png(3),
+      expressions: { smile: png(3) },
       closedEyes: 'procedural',
-      expressions: { smile: 'generated', shy: 'procedural' },
     })
     expect(base.manifest.formatVersion).toBe(3)
     const grown = withMouthLayers(base, { mouthSmall: png(4), mouthWide: png(5) })
     expect(grown.manifest.formatVersion).toBe(4)
-    expect(grown.manifest.provenance.expressions).toEqual({ smile: 'generated', shy: 'procedural' })
+    expect(grown.manifest.provenance.expressions).toEqual({ smile: 'generated' })
     expect(grown.layers.smile).toBe(base.layers.smile)
     expect(grown.manifest.files.mouthSmall).toBe('layers/mouthSmall.png')
     expect(grown.manifest.files.mouthMid).toBeUndefined()

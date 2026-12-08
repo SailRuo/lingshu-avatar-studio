@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ArrowRight, Check, ImageUp, LoaderCircle, Music, Play, RotateCcw, Save, Square, Wand2 } from 'lucide-vue-next'
 import BaseButton from '../components/ui/BaseButton.vue'
+import Modal from '../components/ui/Modal.vue'
 import FaceStage from '../components/stage/FaceStage.vue'
 import LandmarkEditor from '../components/create/LandmarkEditor.vue'
 import HairBrush from '../components/create/HairBrush.vue'
@@ -29,6 +30,12 @@ import { openTrack, sampleTrack, shapeTrack } from '../services/audio/openTrack'
 import { detectFaceShapes } from '../services/face25d/detect/mediapipe'
 import { detectAnimeShapes } from '../services/face25d/detect/anime'
 import { closedEyesFromUpload, generateClosedEyes, proceduralClosedEyes } from '../services/face25d/closedEyes'
+import {
+  EXPRESSION_KINDS,
+  EXPRESSION_LABELS,
+  type ExpressionKind,
+} from '../services/face25d/expressionGeometry'
+import { defaultPrompt, generateExpression } from '../services/face25d/expressionsArt'
 import { findHair, foregroundBottom, loadWorkImage } from '../services/face25d/prepare'
 import { deriveRig, parseFaceRig, type FaceShapes } from '../services/face25d/rig'
 import { refineClickedShapes } from '../services/face25d/detect/animeFit'
@@ -38,7 +45,7 @@ import { parseRgb } from '../services/face25d/pixels'
 import type { FaceRig, MouthColors } from '../services/face25d/types'
 import type { ExpressionId } from '../services/face25d/runtime/expressions'
 
-type Step = 1 | 2 | 3 | 4 | 5
+type Step = 1 | 2 | 3 | 4 | 5 | 6
 type ClosedSource = 'generated' | 'procedural' | 'uploaded' | 'sample'
 type EditTab = 'face' | 'hair' | 'colors' | 'image'
 
@@ -51,9 +58,10 @@ const route = useRoute()
 const steps: Array<{ id: Step; label: string; detail: string }> = [
   { id: 1, label: '选图', detail: '一张正脸立绘或照片' },
   { id: 2, label: '确认五官', detail: '眼眶、瞳孔、嘴角' },
-  { id: 3, label: '闭眼图', detail: '用来眨眼' },
-  { id: 4, label: '试说话', detail: '音频驱动口型' },
-  { id: 5, label: '保存', detail: '名字和人设' },
+  { id: 3, label: '表情', detail: '让模型画几种表情' },
+  { id: 4, label: '闭眼图', detail: '用来眨眼' },
+  { id: 5, label: '试说话', detail: '音频驱动口型' },
+  { id: 6, label: '保存', detail: '名字和人设' },
 ]
 const BACKGROUNDS = [
   { id: 'paper', label: '浅色', css: '#f3efe9' },
@@ -92,6 +100,23 @@ const closedSource = ref<ClosedSource | null>(null)
 const closedFor = ref('')
 const closedNote = ref('')
 const closedUrl = ref('')
+
+/** Model-made expression pictures, one per kind, and the thumbnails shown on the cards. */
+const expressionArt = shallowRef<Partial<Record<ExpressionKind, HTMLCanvasElement>>>({})
+const expressionUrls = ref<Partial<Record<ExpressionKind, string>>>({})
+const expressionBusy = ref<'' | ExpressionKind>('')
+const expressionNote = ref('')
+/** The kind whose prompt is being edited, with the text in the dialog. */
+const promptDraft = ref<{ kind: ExpressionKind; text: string } | null>(null)
+const promptTitle = computed(() =>
+  promptDraft.value ? `生成「${EXPRESSION_LABELS[promptDraft.value.kind]}」` : '',
+)
+const promptText = computed({
+  get: () => promptDraft.value?.text ?? '',
+  set: (text: string) => {
+    if (promptDraft.value) promptDraft.value = { ...promptDraft.value, text }
+  },
+})
 
 const previewOpen = ref(0)
 const previewZoom = ref(1)
@@ -233,6 +258,20 @@ function setClosed(canvas: HTMLCanvasElement, from: ClosedSource): void {
   closedUrl.value = canvas.toDataURL('image/png')
 }
 
+function setExpressionArt(kind: ExpressionKind, canvas: HTMLCanvasElement): void {
+  const current = rig.value
+  expressionArt.value = { ...expressionArt.value, [kind]: canvas }
+  expressionUrls.value = {
+    ...expressionUrls.value,
+    [kind]: (current ? faceThumbnail(canvas, current) : canvas).toDataURL('image/png'),
+  }
+}
+
+/** Smile and blush are drawn when the model made none; the rest needs a picture. */
+function expressionReady(kind: ExpressionKind): boolean {
+  return kind === 'smile' || kind === 'shy' || Boolean(expressionArt.value[kind])
+}
+
 function resetCharacter(): void {
   abort?.abort()
   stopAudio()
@@ -253,6 +292,11 @@ function resetCharacter(): void {
   closedUrl.value = ''
   closedNote.value = ''
   note.value = ''
+  expressionArt.value = {}
+  expressionUrls.value = {}
+  expressionBusy.value = ''
+  expressionNote.value = ''
+  promptDraft.value = null
   editedCanvas.value = null
   editedUrl.value = ''
   editPrompt.value = ''
@@ -379,6 +423,11 @@ async function saveDraft(): Promise<void> {
     const sourceBlob =
       source.value && source.value !== work.value ? await canvasToPng(source.value) : undefined
     const closedBlob = closed.value ? await canvasToPng(closed.value) : undefined
+    const expressions: Partial<Record<ExpressionKind, Blob>> = {}
+    for (const kind of EXPRESSION_KINDS) {
+      const canvas = expressionArt.value[kind]
+      if (canvas) expressions[kind] = await canvasToPng(canvas)
+    }
     const draft: CreateImageDraft = {
       savedAt: Date.now(),
       step: step.value,
@@ -400,6 +449,7 @@ async function saveDraft(): Promise<void> {
       work: workBlob,
       source: sourceBlob,
       closed: closedBlob,
+      expressions: Object.keys(expressions).length ? expressions : undefined,
       tunedRig: tunedRig.value ?? undefined,
     }
     await saveCreateDraft(draft)
@@ -435,6 +485,10 @@ async function restoreDraft(draft: CreateImageDraft): Promise<void> {
     if (draft.closed && draft.closedSource) {
       setClosed(await loadWorkImage(draft.closed), draft.closedSource)
       closedFor.value = draft.closedFor
+    }
+    for (const kind of EXPRESSION_KINDS) {
+      const blob = draft.expressions?.[kind]
+      if (blob) setExpressionArt(kind, await loadWorkImage(blob))
     }
     if (draft.rebuildingId) {
       const found = await characters.get(draft.rebuildingId)
@@ -722,9 +776,49 @@ function discardPicture(): void {
   note.value = ''
 }
 
+function openPrompt(kind: ExpressionKind): void {
+  promptDraft.value = { kind, text: defaultPrompt(kind) }
+}
+
+/** Repaints one expression area with the image model, using the prompt the user edited. */
+async function generateExpressionArt(): Promise<void> {
+  const draft = promptDraft.value
+  const canvas = work.value
+  const current = rig.value
+  const provider = imageEditor.value
+  if (!draft || !canvas || !current || !provider || expressionBusy.value) return
+  const apiKey = (await providers.getKey(provider.id)) ?? ''
+  if (!apiKey) {
+    ui.notify('图像服务商还没有可用的 Key。', 'error')
+    return
+  }
+  const { kind, text } = draft
+  promptDraft.value = null
+  expressionBusy.value = kind
+  expressionNote.value = `正在生成${EXPRESSION_LABELS[kind]}（通常 10～60 秒）…`
+  try {
+    const result = await generateExpression({
+      rest: canvas,
+      rig: current,
+      kind,
+      provider,
+      apiKey,
+      model: providers.roleModel('image') || undefined,
+      prompt: text,
+    })
+    setExpressionArt(kind, result.canvas)
+    expressionNote.value = `${EXPRESSION_LABELS[kind]}已生成，点卡片可以在右边预览。`
+  } catch (err) {
+    expressionNote.value = `${EXPRESSION_LABELS[kind]}没生成成功：${userMessageForError(err)}`
+    ui.notify(userMessageForError(err), 'error', 6000)
+  } finally {
+    expressionBusy.value = ''
+  }
+}
+
 async function goClosedEyes(): Promise<void> {
   if (!rig.value || !work.value || busy.value) return
-  step.value = 3
+  step.value = 4
   if (!tunedRig.value && !hairMember.value) await detectHair()
   if (!closed.value || closedStale.value) await makeClosedEyes()
 }
@@ -859,8 +953,8 @@ function stopAudio(): void {
 }
 
 watch(step, (value) => {
-  if (value !== 4) stopAudio()
-  if (value === 5) note.value = ''
+  if (value !== 5) stopAudio()
+  if (value === 6) note.value = ''
   if (value !== 2) previewOpen.value = 0
   if (value !== 2) editTab.value = 'face'
 })
@@ -868,9 +962,10 @@ watch(step, (value) => {
 function goStep(target: Step): void {
   if (target === 1) step.value = 1
   else if (target === 2 && work.value) step.value = 2
-  else if (target === 3 && rig.value) void goClosedEyes()
-  else if (target === 4 && closed.value) step.value = 4
+  else if (target === 3 && rig.value) step.value = 3
+  else if (target === 4 && rig.value) void goClosedEyes()
   else if (target === 5 && closed.value) step.value = 5
+  else if (target === 6 && closed.value) step.value = 6
 }
 
 // Save
@@ -911,6 +1006,11 @@ async function save(): Promise<void> {
     const restClosed = await canvasToPng(closed.value)
     const original =
       source.value && source.value !== work.value ? await canvasToPng(source.value) : undefined
+    const expressions: Partial<Record<ExpressionKind, Blob>> = {}
+    for (const kind of EXPRESSION_KINDS) {
+      const canvas = expressionArt.value[kind]
+      if (canvas) expressions[kind] = await canvasToPng(canvas)
+    }
     const thumbnail = await canvasToPng(faceThumbnail(work.value, current))
     const record = buildFaceRecord({
       name: characterName,
@@ -919,6 +1019,7 @@ async function save(): Promise<void> {
       rest,
       restClosed,
       source: original,
+      expressions,
       thumbnail,
       closedEyes: closedSource.value,
       imageProviderId: imageProvider?.id,
@@ -954,7 +1055,7 @@ onBeforeUnmount(() => {
       <div>
         <p class="av-kicker">Image to avatar</p>
         <h1 class="create-title av-title">从一张图做数字人</h1>
-        <p class="create-sub">选图 → 确认五官 → 生成闭眼图 → 用音频试说话 → 保存后就能聊天</p>
+        <p class="create-sub">选图 → 确认五官 → 生成表情 → 闭眼图 → 用音频试说话 → 保存后就能聊天</p>
         <p v-if="draftHint" class="draft-hint">
           {{ draftHint }}
           <button type="button" class="draft-link" @click="discardDraft">清除草稿</button>
@@ -1146,6 +1247,39 @@ onBeforeUnmount(() => {
           </template>
 
           <template v-else-if="step === 3 && work">
+            <p class="note">每种表情只重画嘴、眉毛或脸颊，眨眼和说话仍由程序驱动。点卡片可以在右边预览。</p>
+            <p v-if="expressionNote" class="note">{{ expressionNote }}</p>
+            <p v-if="!imageEditor" class="note">
+              表情需要配置支持参考图编辑的图像服务商；现在可以先跳过，保存后在角色页再生成。
+            </p>
+            <div class="expression-row">
+              <figure v-for="kind in EXPRESSION_KINDS" :key="kind" class="expression-card">
+                <button
+                  type="button"
+                  class="expression-pick"
+                  :class="{ 'is-on': previewExpression === kind }"
+                  :disabled="!expressionUrls[kind]"
+                  @click="toggleExpression(kind)"
+                >
+                  <img v-if="expressionUrls[kind]" :src="expressionUrls[kind]" :alt="EXPRESSION_LABELS[kind]" />
+                  <span v-else class="expression-empty">
+                    {{ expressionBusy === kind ? '生成中…' : '未生成' }}
+                  </span>
+                </button>
+                <figcaption>{{ EXPRESSION_LABELS[kind] }}</figcaption>
+                <BaseButton
+                  size="sm"
+                  variant="ghost"
+                  :disabled="Boolean(expressionBusy) || !imageEditor"
+                  @click="openPrompt(kind)"
+                >
+                  {{ expressionUrls[kind] ? '重新生成' : '生成' }}
+                </BaseButton>
+              </figure>
+            </div>
+          </template>
+
+          <template v-else-if="step === 4 && work">
             <p v-if="closedNote" class="note">{{ closedNote }}</p>
             <div class="pair">
               <figure>
@@ -1166,7 +1300,7 @@ onBeforeUnmount(() => {
             </div>
           </template>
 
-          <template v-else-if="step === 4">
+          <template v-else-if="step === 5">
             <p class="note">选一段语音，右边的角色会按声音的大小张嘴，同时眨眼、轻轻晃动，眼睛跟着鼠标走。</p>
             <div class="row-left">
               <BaseButton size="sm" @click="useSampleAudio">
@@ -1192,7 +1326,7 @@ onBeforeUnmount(() => {
             </div>
           </template>
 
-          <template v-else-if="step === 5">
+          <template v-else-if="step === 6">
             <p v-if="note" class="note">{{ note }}</p>
             <label class="form-field">
               <span class="av-label">名字</span>
@@ -1231,12 +1365,22 @@ onBeforeUnmount(() => {
               </BaseButton>
             </div>
             <span v-else />
-            <BaseButton variant="primary" :disabled="!rig || Boolean(busy)" @click="goClosedEyes">
+            <BaseButton variant="primary" :disabled="!rig || Boolean(busy)" @click="step = 3">
+              下一步：表情
+              <ArrowRight :size="14" />
+            </BaseButton>
+          </div>
+          <div v-else-if="step === 3 && work" class="row row-end">
+            <BaseButton
+              variant="primary"
+              :disabled="!rig || Boolean(busy) || Boolean(expressionBusy)"
+              @click="goClosedEyes"
+            >
               下一步：闭眼图
               <ArrowRight :size="14" />
             </BaseButton>
           </div>
-          <div v-else-if="step === 3 && work" class="row">
+          <div v-else-if="step === 4 && work" class="row">
             <div class="row-left">
               <BaseButton size="sm" variant="ghost" :disabled="Boolean(busy)" @click="makeClosedEyes">重新生成</BaseButton>
               <BaseButton size="sm" variant="ghost" @click="useProcedural">用程序画的</BaseButton>
@@ -1247,18 +1391,18 @@ onBeforeUnmount(() => {
               </BaseButton>
               <input ref="closedInput" type="file" accept="image/*" hidden @change="pickClosed" />
             </div>
-            <BaseButton variant="primary" :disabled="!closed || Boolean(busy)" @click="step = 4">
+            <BaseButton variant="primary" :disabled="!closed || Boolean(busy)" @click="step = 5">
               下一步：试说话
               <ArrowRight :size="14" />
             </BaseButton>
           </div>
-          <div v-else-if="step === 4" class="row row-end">
-            <BaseButton variant="primary" @click="step = 5">
+          <div v-else-if="step === 5" class="row row-end">
+            <BaseButton variant="primary" @click="step = 6">
               下一步：保存
               <ArrowRight :size="14" />
             </BaseButton>
           </div>
-          <div v-else-if="step === 5" class="row row-end">
+          <div v-else-if="step === 6" class="row row-end">
             <BaseButton variant="primary" :loading="saving" :disabled="saving" @click="save">
               <template #icon><Save :size="14" /></template>
               保存并开始聊天
@@ -1317,6 +1461,7 @@ onBeforeUnmount(() => {
               :rig="rig"
               :rest="work"
               :rest-closed="closed ?? work"
+              :art="expressionArt"
               :background="background"
               :mouth-open="previewOpen"
               :auto-blink="Boolean(closed)"
@@ -1336,23 +1481,33 @@ onBeforeUnmount(() => {
             {{ eyesHeld ? '眼睛闭着' : '闭眼' }}
           </BaseButton>
           <BaseButton
+            v-for="kind in EXPRESSION_KINDS"
+            :key="kind"
             size="sm"
-            :variant="previewExpression === 'smile' ? 'secondary' : 'ghost'"
-            @click="toggleExpression('smile')"
+            :variant="previewExpression === kind ? 'secondary' : 'ghost'"
+            :disabled="!expressionReady(kind)"
+            @click="toggleExpression(kind)"
           >
-            微笑
-          </BaseButton>
-          <BaseButton
-            size="sm"
-            :variant="previewExpression === 'shy' ? 'secondary' : 'ghost'"
-            @click="toggleExpression('shy')"
-          >
-            害羞
+            {{ EXPRESSION_LABELS[kind] }}
           </BaseButton>
         </div>
         <p v-if="rig" class="preview-hint">滚轮放大，放大后可拖动；双击复位。点「看四角」检查瞳孔。</p>
       </aside>
     </div>
+
+    <Modal :open="Boolean(promptDraft)" :title="promptTitle" width="560px" @close="promptDraft = null">
+      <label class="form-field">
+        <span class="av-label">提示词</span>
+        <textarea v-model="promptText" class="av-textarea" rows="7" />
+      </label>
+      <p class="note">只重画这个表情对应的区域，其它部分会保持原样。</p>
+      <template #footer>
+        <BaseButton size="sm" @click="promptDraft = null">取消</BaseButton>
+        <BaseButton size="sm" variant="primary" :disabled="!promptText.trim()" @click="generateExpressionArt">
+          生成
+        </BaseButton>
+      </template>
+    </Modal>
   </div>
 </template>
 
@@ -1413,7 +1568,8 @@ onBeforeUnmount(() => {
 
 .stepper {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 8px;
   min-width: 0;
 }
@@ -1699,6 +1855,60 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
+}
+
+.expression-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.expression-card {
+  flex: 0 0 132px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.expression-card figcaption {
+  color: var(--av-text-soft);
+  font-size: 12px;
+  text-align: center;
+}
+
+.expression-pick {
+  padding: 0;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  border: 1px solid var(--av-border);
+  border-radius: var(--av-radius);
+  background: rgba(255, 255, 255, 0.02);
+  cursor: pointer;
+}
+
+.expression-pick.is-on {
+  border-color: var(--av-accent);
+}
+
+.expression-pick:disabled {
+  cursor: default;
+}
+
+.expression-pick img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.expression-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--av-faint);
+  font-size: 11px;
 }
 
 .pair figure {

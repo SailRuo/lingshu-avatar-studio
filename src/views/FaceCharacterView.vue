@@ -9,7 +9,8 @@ import { useProviderStore } from '../stores/useProviderStore'
 import { useUiStore } from '../stores/useUiStore'
 import { stripForSpeech } from '../services/chat/persona'
 import type { ExpressionId } from '../services/face25d/runtime/expressions'
-import { generateExpression, type ExpressionKind } from '../services/face25d/expressionsArt'
+import { EXPRESSION_KINDS, EXPRESSION_LABELS, type ExpressionKind } from '../services/face25d/expressionGeometry'
+import { generateExpression } from '../services/face25d/expressionsArt'
 import { generateMouthStates } from '../services/face25d/mouthStatesArt'
 import { MOUTH_FRAMES, mouthFrameById, type MouthFrameId } from '../services/face25d/mouthFrames'
 import { canvasToPng, faceThumbnail, withExpressionLayers, withMouthLayers } from '../services/face25d/pack'
@@ -41,8 +42,7 @@ const legacyUrl = ref('')
 const rest = shallowRef<HTMLCanvasElement | null>(null)
 const restClosed = shallowRef<HTMLCanvasElement | null>(null)
 /** Model-made expression pictures; absent means the runtime draws them. */
-const smileArt = shallowRef<HTMLCanvasElement | null>(null)
-const shyArt = shallowRef<HTMLCanvasElement | null>(null)
+const art = shallowRef<Partial<Record<ExpressionKind, HTMLCanvasElement>>>({})
 /** Model-made speaking mouths, smallest opening first. */
 const mouthArt = shallowRef<Array<{ open: number; canvas: HTMLCanvasElement }>>([])
 /** Whether speech uses the model's mouths or the drawn mouth. */
@@ -82,7 +82,7 @@ const artProvider = computed(() => {
 
 const generatedExpressions = computed(() => {
   const sources = record.value?.manifest.provenance.expressions
-  return [sources?.smile, sources?.shy].filter((source) => source === 'generated').length
+  return EXPRESSION_KINDS.filter((kind) => sources?.[kind] === 'generated').length
 })
 
 const MOUTH_MODE_KEY = 'avatar-mouth-mode:'
@@ -122,17 +122,21 @@ async function loadCharacter() {
     }
     const side = Math.max(found.manifest.face.width, found.manifest.face.height)
     const load = (blob?: Blob) => (blob ? loadWorkImage(blob, side) : Promise.resolve(null))
-    const [open, shut, smile, shy, ...mouths] = await Promise.all([
+    const [open, shut, ...pictures] = await Promise.all([
       load(found.layers.rest),
       load(found.layers.restClosed),
-      load(found.layers.smile),
-      load(found.layers.shy),
+      ...EXPRESSION_KINDS.map((kind) => load(found.layers[kind])),
       ...MOUTH_FRAMES.map((frame) => load(found.layers[frame.id])),
     ])
     rest.value = open
     restClosed.value = shut
-    smileArt.value = smile
-    shyArt.value = shy
+    const expressions: Partial<Record<ExpressionKind, HTMLCanvasElement>> = {}
+    EXPRESSION_KINDS.forEach((kind, index) => {
+      const canvas = pictures[index]
+      if (canvas) expressions[kind] = canvas
+    })
+    art.value = expressions
+    const mouths = pictures.slice(EXPRESSION_KINDS.length)
     mouthArt.value = mouths.flatMap((canvas, index) =>
       canvas ? [{ open: MOUTH_FRAMES[index].open, canvas }] : [],
     )
@@ -174,11 +178,17 @@ async function repairThumbnail(image: HTMLCanvasElement | null): Promise<void> {
   }
 }
 
-const EXPRESSIONS: Array<{ id: ExpressionId; label: string }> = [  { id: 'neutral', label: '平静' },
-  { id: 'smile', label: '微笑' },
-  { id: 'shy', label: '害羞' },
+const EXPRESSIONS: Array<{ id: ExpressionId; label: string }> = [
+  { id: 'neutral', label: '平静' },
+  ...EXPRESSION_KINDS.map((kind) => ({ id: kind as ExpressionId, label: EXPRESSION_LABELS[kind] })),
 ]
 const expression = ref<ExpressionId>('neutral')
+
+/** Smile and blush are drawn when the model made none; the rest needs a picture. */
+function expressionReady(id: ExpressionId): boolean {
+  if (id === 'neutral') return true
+  return id === 'smile' || id === 'shy' || Boolean(art.value[id])
+}
 
 function setExpression(id: ExpressionId) {
   expression.value = id
@@ -333,7 +343,7 @@ async function makeMouthArt(): Promise<void> {
   }
 }
 
-/** Repaints the mouth and cheeks with the image model, keeping everything else procedural. */
+/** Repaints the mouth, brows and cheeks with the image model, keeping everything else procedural. */
 async function makeExpressionArt(): Promise<void> {
   const canvas = rest.value
   const currentRig = rig.value
@@ -346,9 +356,9 @@ async function makeExpressionArt(): Promise<void> {
   }
   const model = providers.roleModel('image') || undefined
   try {
-    for (const kind of ['smile', 'shy'] as const) {
+    for (const kind of EXPRESSION_KINDS) {
       generating.value = kind
-      artNote.value = kind === 'smile' ? '正在生成微笑（通常 10～60 秒）…' : '正在生成害羞腮红（通常 10～60 秒）…'
+      artNote.value = `正在生成${EXPRESSION_LABELS[kind]}（通常 10～60 秒）…`
       const result = await generateExpression({
         rest: canvas,
         rig: currentRig,
@@ -362,16 +372,17 @@ async function makeExpressionArt(): Promise<void> {
       })
       const character = record.value
       if (!character) return
-      const updated = withExpressionLayers(character, { [kind]: await canvasToPng(result.canvas) })
+      const made: Partial<Record<ExpressionKind, Blob>> = {}
+      made[kind] = await canvasToPng(result.canvas)
+      const updated = withExpressionLayers(character, made)
       await characters.save(updated)
       record.value = updated
-      if (kind === 'smile') smileArt.value = result.canvas
-      else shyArt.value = result.canvas
+      art.value = { ...art.value, [kind]: result.canvas }
     }
-    artNote.value = '表情图已生成：只替换了嘴和脸颊，眨眼、视线和口型仍由程序驱动。'
+    artNote.value = '表情图已生成：只替换了嘴、眉毛和脸颊，眨眼、视线和口型仍由程序驱动。'
     ui.notify('表情图已生成', 'success')
   } catch (err) {
-    artNote.value = `生成没成功（${userMessageForError(err)}），表情仍用程序画的，可以重试。`
+    artNote.value = `生成没成功（${userMessageForError(err)}），没生成的表情仍用程序画的，可以重试。`
     ui.notify(userMessageForError(err), 'error', 6000)
   } finally {
     generating.value = ''
@@ -434,7 +445,7 @@ onBeforeUnmount(stopSpeech)
           <div class="name-row">
             <h1 class="character-name av-title">{{ record.name }}</h1>
             <span class="av-pill">一图生成</span>
-            <span v-if="generatedExpressions" class="av-pill">模型表情 {{ generatedExpressions }}/2</span>
+            <span v-if="generatedExpressions" class="av-pill">模型表情 {{ generatedExpressions }}/{{ EXPRESSION_KINDS.length }}</span>
             <span v-if="mouthArt.length" class="av-pill">模型口型 {{ mouthArt.length }}/3</span>
             <span class="av-pill is-ok"><span class="live-dot" /> 本地运行</span>
           </div>
@@ -474,8 +485,7 @@ onBeforeUnmount(stopSpeech)
           :rig="rig"
           :rest="rest"
           :rest-closed="restClosed"
-          :smile="smileArt"
-          :shy="shyArt"
+          :art="art"
           :mouths="stagedMouths"
         />
         <div class="stage-controls">
@@ -495,6 +505,8 @@ onBeforeUnmount(stopSpeech)
             type="button"
             class="stage-control"
             :class="{ 'is-on': expression === item.id }"
+            :disabled="!expressionReady(item.id)"
+            :title="expressionReady(item.id) ? '' : '这个表情还没有生成图'"
             @click="setExpression(item.id)"
           >
             {{ item.label }}
@@ -505,11 +517,11 @@ onBeforeUnmount(stopSpeech)
             class="stage-control"
             :class="{ 'is-on': !!generatedExpressions }"
             :disabled="generating !== '' || !artProvider"
-            :title="artProvider ? '让生图模型重画嘴和脸颊，替换现在的程序绘制' : '需要配置支持参考图编辑的图像服务商'"
+            :title="artProvider ? '让生图模型重画嘴、眉毛和脸颊，替换现在的程序绘制' : '需要配置支持参考图编辑的图像服务商'"
             @click="makeExpressionArt"
           >
             <Sparkles :size="14" />
-            {{ generating === 'smile' || generating === 'shy' ? '生成中…' : generatedExpressions ? '重做表情' : '生成表情' }}
+            {{ generating && generating !== 'mouth' ? '生成中…' : generatedExpressions ? '重做表情' : '生成表情' }}
           </button>
           <button
             type="button"

@@ -2,7 +2,14 @@ import { clamp, fbm, smooth } from '../math'
 import { parseRgb } from '../pixels'
 import type { FaceRig, Point } from '../types'
 import { cleanRemnantLashes, closedEyeStamp } from '../closedEyesCore'
-import { expressionAreas, maskToAreas } from '../expressionGeometry'
+import {
+  EXPRESSION_KINDS,
+  expressionAreas,
+  expressionMouthAreas,
+  expressionSideAreas,
+  maskToAreas,
+  type ExpressionKind,
+} from '../expressionGeometry'
 import { mouthFrameBlend } from '../mouthFrames'
 import { createBodyMesh, deform, REST_POSE, type BodyMesh, type Pose } from './bodyMesh'
 import { buildEyeLayers, placeEye, type EyeLayers } from './eyes'
@@ -26,9 +33,8 @@ export interface FaceImages {
   rest: CanvasImageSource
   /** Same picture with the eyes closed. */
   restClosed: CanvasImageSource
-  /** Optional pictures made by an image model: same face, one area repainted. */
-  smile?: CanvasImageSource
-  shy?: CanvasImageSource
+  /** Optional pictures made by an image model: same face, one area repainted, per expression. */
+  art?: Partial<Record<ExpressionKind, CanvasImageSource>>
   /**
    * Optional model-made speaking mouths, each standing for an openness 0..1.
    * Without them the mouth is drawn procedurally.
@@ -81,13 +87,20 @@ function context(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
   return ctx
 }
 
+interface ExpressionPatch {
+  /** The mouth part, replaced by the talking mouth while the character speaks. */
+  mouth: HTMLCanvasElement | null
+  /** Brows and cheeks, which stay whatever the mouth is doing. */
+  side: HTMLCanvasElement | null
+}
+
 interface Built {
   rig: FaceRig
   mesh: BodyMesh
   positions: Float32Array
   plates: Record<'rest' | 'restClosed' | 'wiped' | 'wipedClosed', HTMLCanvasElement>
   /** Model-made expression art, clipped to the area it may change. */
-  patches: { smile: HTMLCanvasElement | null; shy: HTMLCanvasElement | null }
+  patches: Partial<Record<ExpressionKind, ExpressionPatch>>
   /** Model-made speaking mouths, smallest opening first, clipped to the mouth area. */
   mouths: Array<{ open: number; image: HTMLCanvasElement }>
   mouthStyle: MouthStyle
@@ -127,15 +140,18 @@ function build(rig: FaceRig, images: FaceImages): Built {
     wipedClosed: plate(restClosed, true),
   }
   const areas = expressionAreas(rig)
-  const patch = (source: CanvasImageSource | undefined, ellipses: typeof areas.cheeks) => {
-    if (!source || !ellipses.length) return null
+  const patches: Built['patches'] = {}
+  for (const kind of EXPRESSION_KINDS) {
+    const source = images.art?.[kind]
+    if (!source) continue
     const canvas = makeCanvas(width, height)
     context(canvas).drawImage(source, 0, 0, width, height)
-    return maskToAreas(canvas, ellipses)
-  }
-  const patches = {
-    smile: patch(images.smile, [areas.mouth]),
-    shy: patch(images.shy, areas.cheeks),
+    const mouthAreas = expressionMouthAreas(kind, areas)
+    const sideAreas = expressionSideAreas(kind, areas)
+    patches[kind] = {
+      mouth: mouthAreas.length ? maskToAreas(canvas, mouthAreas) : null,
+      side: sideAreas.length ? maskToAreas(canvas, sideAreas) : null,
+    }
   }
   const mouths = (images.mouths ?? [])
     .slice()
@@ -227,7 +243,7 @@ export function createFaceRuntime(
     blink: number,
   ): void {
     const { rig, plates, patches, mouths, mouthStyle, paint, eyes, closedStamps } = built
-    const key = [blink, open, spread, lookX, lookY, mood.smile, mood.shy]
+    const key = [blink, open, spread, lookX, lookY, ...EXPRESSION_KINDS.map((kind) => mood[kind])]
       .map((v) => (typeof v === 'number' ? v.toFixed(3) : v))
       .join('|')
     if (key === lastKey) return
@@ -253,13 +269,19 @@ export function createFaceRuntime(
       if (mouths.length) drawMouthFrames(paint, mouths, amount)
       else drawMouth(paint, rig.mouth, amount, mood.smile, lift, mouthStyle, spread)
       paint.globalAlpha = 1
-    } else if (mood.smile > 0) {
-      if (patches.smile) {
+    } else {
+      let painted = false
+      for (const kind of EXPRESSION_KINDS) {
+        const patch = patches[kind]?.mouth
+        const weight = mood[kind]
+        if (!patch || weight <= 0) continue
         // The model's mouth fades in over the picture's own closed mouth.
-        paint.globalAlpha = Math.min(1, mood.smile * 2.5)
-        paint.drawImage(patches.smile, 0, 0)
-        paint.globalAlpha = 1
-      } else {
+        paint.globalAlpha = Math.min(1, weight * 2.5)
+        paint.drawImage(patch, 0, 0)
+        painted = true
+      }
+      paint.globalAlpha = 1
+      if (!painted && mood.smile > 0) {
         // The picture's own mouth fades out under the drawn smile instead of popping.
         paint.save()
         clipMouthWipe(paint, rig.mouth)
@@ -272,6 +294,15 @@ export function createFaceRuntime(
         paint.restore()
       }
     }
+    // Brows and cheeks go in before the eyes, so the moving iris and the blink always win inside the opening.
+    for (const kind of EXPRESSION_KINDS) {
+      const patch = patches[kind]?.side
+      const weight = mood[kind]
+      if (!patch || weight <= 0) continue
+      paint.globalAlpha = Math.min(1, weight * 2.5)
+      paint.drawImage(patch, 0, 0)
+    }
+    paint.globalAlpha = 1
     // No image-space brow warp: pulling the stroke leaves a ghost of the old brow.
     const dx = lookX * rig.eyeReach.x
     const dy = -lookY * rig.eyeReach.y
@@ -296,13 +327,7 @@ export function createFaceRuntime(
       paint.drawImage(closedPlate, 0, 0)
       paint.restore()
     }
-    if (patches.shy && mood.shy > 0) {
-      paint.globalAlpha = mood.shy
-      paint.drawImage(patches.shy, 0, 0)
-      paint.globalAlpha = 1
-    } else {
-      drawBlush(paint, built.blush, mood.shy)
-    }
+    if (!(patches.shy?.side && mood.shy > 0)) drawBlush(paint, built.blush, mood.shy)
     renderer.upload(built.scratch)
   }
 

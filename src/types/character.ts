@@ -1,4 +1,5 @@
 import type { Persona } from './persona'
+import type { ExpressionKind } from '../services/face25d/expressionGeometry'
 import type { FaceRig } from '../services/face25d/types'
 
 export interface Point {
@@ -118,8 +119,9 @@ export interface FaceManifest {
   /**
    * 2: rest + closed eyes. 3: may also carry model-made smile/blush layers.
    * 4: may also carry model-made speaking mouths.
+   * 5: may also carry the surprise, sad and angry layers.
    */
-  formatVersion: 2 | 3 | 4
+  formatVersion: 2 | 3 | 4 | 5
   kind: 'face25d'
   tier: 'face25d'
   id: string
@@ -131,7 +133,7 @@ export interface FaceManifest {
     closedEyes: ClosedEyesSource
     imageProviderId?: string
     imageModel?: string
-    expressions?: { smile: ExpressionSource; shy: ExpressionSource }
+    expressions?: Partial<Record<ExpressionKind, ExpressionSource>>
     /** Model-made speaking mouths, or procedural ones drawn every frame. */
     mouth?: ExpressionSource
     /** Bumped when the derivation changes, so older characters can offer a redo. */
@@ -142,6 +144,9 @@ export interface FaceManifest {
     restClosed: string
     smile?: string
     shy?: string
+    surprise?: string
+    sad?: string
+    angry?: string
     mouthSmall?: string
     mouthMid?: string
     mouthWide?: string
@@ -155,8 +160,7 @@ export interface FaceManifest {
 export type FaceLayerId =
   | 'rest'
   | 'restClosed'
-  | 'smile'
-  | 'shy'
+  | ExpressionKind
   | 'mouthSmall'
   | 'mouthMid'
   | 'mouthWide'

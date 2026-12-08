@@ -113,10 +113,8 @@ describe('expression layers in the pack', () => {
       persona: persona(),
       rest: png(1),
       restClosed: png(2),
-      smile: png(3),
-      shy: png(4),
+      expressions: { smile: png(3), shy: png(4) },
       closedEyes: 'generated',
-      expressions: { smile: 'generated', shy: 'generated' },
     })
     expect(record.manifest.formatVersion).toBe(3)
     expect(record.manifest.files.smile).toBe('layers/smile.png')
@@ -125,6 +123,24 @@ describe('expression layers in the pack', () => {
     expect(record.layers.shy).toBeInstanceOf(Blob)
     const parsed = parseFaceManifest(JSON.parse(JSON.stringify(record.manifest)))
     expect(parsed.provenance.expressions).toEqual({ smile: 'generated', shy: 'generated' })
+  })
+
+  it('writes v5 when one of the newer expressions is present', () => {
+    const record = buildFaceRecord({
+      name: '小满',
+      rig,
+      persona: persona(),
+      rest: png(1),
+      restClosed: png(2),
+      expressions: { surprise: png(3), angry: png(4) },
+      closedEyes: 'generated',
+    })
+    expect(record.manifest.formatVersion).toBe(5)
+    expect(record.manifest.files.surprise).toBe('layers/surprise.png')
+    expect(record.manifest.files.angry).toBe('layers/angry.png')
+    expect(record.manifest.files.sad).toBeUndefined()
+    const parsed = parseFaceManifest(JSON.parse(JSON.stringify(record.manifest)))
+    expect(parsed.provenance.expressions).toEqual({ surprise: 'generated', angry: 'generated' })
   })
 
   it('stays v2 without expression layers and can grow later', () => {
@@ -143,7 +159,7 @@ describe('expression layers in the pack', () => {
     expect(grown.manifest.formatVersion).toBe(3)
     expect(grown.manifest.files.smile).toBe('layers/smile.png')
     expect(grown.manifest.files.shy).toBeUndefined()
-    expect(grown.manifest.provenance.expressions).toEqual({ smile: 'generated', shy: 'procedural' })
+    expect(grown.manifest.provenance.expressions).toEqual({ smile: 'generated' })
     expect(grown.layers.rest).toBe(base.layers.rest)
   })
 })

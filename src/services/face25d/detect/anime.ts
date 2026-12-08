@@ -1,4 +1,4 @@
-import { imageDataToNchw } from '../../cv/matting/preprocess'
+import { imageDataToNchw } from '../../cv/tensor'
 import { createSession, ort } from '../../cv/ort'
 import {
   bestFace,

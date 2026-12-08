@@ -43,7 +43,7 @@ export async function importCharacterZip(file: File): Promise<AnyCharacterRecord
   }
   if (!unzipped['manifest.json']) throw new Error('角色包缺少 manifest.json。')
   const head = parseJson<{ formatVersion?: number }>(unzipped['manifest.json'], 'manifest.json')
-  if (head.formatVersion === 2 || head.formatVersion === 3 || head.formatVersion === 4) {
+  if (head.formatVersion === 2 || head.formatVersion === 3 || head.formatVersion === 4 || head.formatVersion === 5) {
     try {
       return faceRecordFromFiles(unzipped, (path) => {
         const data = unzipped[path]

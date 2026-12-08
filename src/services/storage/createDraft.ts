@@ -1,5 +1,6 @@
 import type { FaceRig, MouthColors } from '../face25d/types'
 import type { FaceShapes } from '../face25d/rig'
+import type { ExpressionKind } from '../face25d/expressionGeometry'
 import type { HairMembership } from '../face25d/derive/hairWeights'
 import { getPlatform, isNativeRuntime } from '../platform/bridge'
 import { getDb } from './db'
@@ -7,7 +8,7 @@ import { getDb } from './db'
 const DRAFT_KEY = 'create-from-image-draft'
 const LEGACY_BROWSER_KEY = 'lingshu-avatar-studio.create-draft.v1'
 
-export type CreateDraftStep = 1 | 2 | 3 | 4 | 5
+export type CreateDraftStep = 1 | 2 | 3 | 4 | 5 | 6
 export type CreateDraftClosedSource = 'generated' | 'procedural' | 'uploaded' | 'sample'
 export type CreateDraftEditTab = 'face' | 'hair' | 'colors' | 'image'
 
@@ -34,6 +35,8 @@ export interface CreateImageDraft {
   work: Blob
   source?: Blob
   closed?: Blob
+  /** Model-made expression pictures, one per kind. */
+  expressions?: Partial<Record<ExpressionKind, Blob>>
   tunedRig?: FaceRig
 }
 
@@ -59,6 +62,7 @@ interface SerializedCreateDraft {
   workB64: string
   sourceB64?: string
   closedB64?: string
+  expressionB64?: Partial<Record<ExpressionKind, string>>
   tunedRig?: FaceRig
 }
 
@@ -110,6 +114,13 @@ async function serialize(draft: CreateImageDraft): Promise<string> {
     workB64: await blobToBase64(draft.work),
     sourceB64: draft.source ? await blobToBase64(draft.source) : undefined,
     closedB64: draft.closed ? await blobToBase64(draft.closed) : undefined,
+    expressionB64: draft.expressions
+      ? Object.fromEntries(
+          await Promise.all(
+            Object.entries(draft.expressions).map(async ([kind, blob]) => [kind, await blobToBase64(blob)]),
+          ),
+        )
+      : undefined,
     tunedRig: draft.tunedRig ? plain(draft.tunedRig) : undefined,
   }
   return JSON.stringify(payload)
@@ -141,6 +152,11 @@ function deserialize(raw: string | null): CreateImageDraft | null {
       work: base64ToBlob(data.workB64),
       source: data.sourceB64 ? base64ToBlob(data.sourceB64) : undefined,
       closed: data.closedB64 ? base64ToBlob(data.closedB64) : undefined,
+      expressions: data.expressionB64
+        ? Object.fromEntries(
+            Object.entries(data.expressionB64).map(([kind, value]) => [kind, base64ToBlob(value)]),
+          )
+        : undefined,
       tunedRig: data.tunedRig,
     }
   } catch {
@@ -196,9 +212,10 @@ export function hairMemberFromArray(values: number[] | null): HairMembership | n
 const DRAFT_STEP_LABEL: Record<CreateDraftStep, string> = {
   1: '选图',
   2: '确认五官',
-  3: '闭眼图',
-  4: '试说话',
-  5: '保存',
+  3: '表情',
+  4: '闭眼图',
+  5: '试说话',
+  6: '保存',
 }
 
 /** Card shown in the character library for an unfinished create flow. */

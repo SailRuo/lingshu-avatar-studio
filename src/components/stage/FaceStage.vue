@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { createFaceRuntime, type FaceRuntime } from '../../services/face25d/runtime/FaceRuntime'
+import type { ExpressionKind } from '../../services/face25d/expressionGeometry'
 import type { FaceRig } from '../../services/face25d/types'
 
 const props = withDefaults(
@@ -9,8 +10,7 @@ const props = withDefaults(
     rest: HTMLCanvasElement
     restClosed: HTMLCanvasElement
     /** Optional model-made expression pictures; absent means drawn procedurally. */
-    smile?: HTMLCanvasElement | null
-    shy?: HTMLCanvasElement | null
+    art?: Partial<Record<ExpressionKind, HTMLCanvasElement | null>> | null
     /** Optional model-made speaking mouths, one per openness; absent means drawn. */
     mouths?: Array<{ open: number; image: HTMLCanvasElement }> | null
     background?: string
@@ -19,7 +19,7 @@ const props = withDefaults(
     /** Automatic blinking; turn off until a closed-eye plate is ready. */
     autoBlink?: boolean
   }>(),
-  { background: 'transparent', mouthOpen: 0, smile: null, shy: null, mouths: null, autoBlink: true },
+  { background: 'transparent', mouthOpen: 0, art: null, mouths: null, autoBlink: true },
 )
 
 const canvas = ref<HTMLCanvasElement | null>(null)
@@ -27,22 +27,22 @@ const runtime = shallowRef<FaceRuntime | null>(null)
 const error = ref('')
 let pending = 0
 
+function images() {
+  return {
+    rest: props.rest,
+    restClosed: props.restClosed,
+    art: Object.fromEntries(
+      Object.entries(props.art ?? {}).filter((entry): entry is [string, HTMLCanvasElement] => Boolean(entry[1])),
+    ) as Partial<Record<ExpressionKind, HTMLCanvasElement>>,
+    mouths: props.mouths ?? undefined,
+  }
+}
+
 onMounted(() => {
   // Recreate the player when this file reloads; a running loop keeps the old one.
   if (!canvas.value) return
   try {
-    runtime.value = createFaceRuntime(
-      canvas.value,
-      props.rig,
-      {
-        rest: props.rest,
-        restClosed: props.restClosed,
-        smile: props.smile ?? undefined,
-        shy: props.shy ?? undefined,
-        mouths: props.mouths ?? undefined,
-      },
-      { autoBlink: props.autoBlink },
-    )
+    runtime.value = createFaceRuntime(canvas.value, props.rig, images(), { autoBlink: props.autoBlink })
     runtime.value.setMouthOpen(props.mouthOpen)
   } catch (err) {
     error.value = err instanceof Error ? err.message : '角色显示失败'
@@ -51,20 +51,10 @@ onMounted(() => {
 
 // Rebuilding the eye layers takes tens of milliseconds, so drags are batched.
 watch(
-  () => [props.rig, props.rest, props.restClosed, props.smile, props.shy, props.mouths] as const,
-  ([rig, rest, restClosed, smile, shy, mouths]) => {
+  () => [props.rig, props.rest, props.restClosed, props.art, props.mouths] as const,
+  () => {
     window.clearTimeout(pending)
-    pending = window.setTimeout(
-      () =>
-        runtime.value?.update(rig, {
-          rest,
-          restClosed,
-          smile: smile ?? undefined,
-          shy: shy ?? undefined,
-          mouths: mouths ?? undefined,
-        }),
-      80,
-    )
+    pending = window.setTimeout(() => runtime.value?.update(props.rig, images()), 80)
   },
 )
 

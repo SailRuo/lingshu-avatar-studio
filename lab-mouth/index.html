@@ -1,0 +1,597 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>口型对照：牙齿分层</title>
+    <style>
+      body { margin: 0; background: #f3efe9; font: 14px/1.5 -apple-system, 'PingFang SC', sans-serif; color: #3a322c; }
+      .bar { display: flex; gap: 10px; align-items: center; padding: 14px 16px 0; flex-wrap: wrap; }
+      button { font: inherit; padding: 7px 16px; border-radius: 8px; border: 1px solid rgba(0, 0, 0, 0.16); background: #fff; cursor: pointer; }
+      button:hover { background: #fbf8f4; }
+      .control { display: flex; gap: 8px; align-items: center; color: #6b5f55; }
+      input[type="range"] { width: 150px; accent-color: #a66f68; }
+      output { min-width: 3ch; font-variant-numeric: tabular-nums; }
+      #status { color: #6b5f55; font-size: 13px; }
+      .wrap { display: flex; gap: 16px; padding: 14px 16px 20px; flex-wrap: wrap; }
+      figure { margin: 0; }
+      canvas { display: block; border-radius: 10px; border: 1px solid rgba(0, 0, 0, 0.12); background: #fff; }
+      figcaption { font-size: 13px; color: #6b5f55; margin-top: 6px; max-width: 475px; }
+    </style>
+  </head>
+  <body>
+    <div class="bar">
+      <button id="play">播放朗读</button>
+      <button id="stop">停止</button>
+      <label class="control">开口 <input id="open" type="range" min="0" max="100" value="60" /><output id="openValue">60%</output></label>
+      <label class="control">圆唇 <input id="spread" type="range" min="-100" max="100" value="0" /><output id="spreadValue">0</output></label>
+      <span id="status">正在载入…</span>
+    </div>
+    <div class="wrap">
+      <figure>
+        <canvas id="now"></canvas>
+        <figcaption>现状：牙齿画在口型里，牙的高度和位置跟着开口一起变</figcaption>
+      </figure>
+      <figure>
+        <canvas id="next"></canvas>
+        <figcaption>试验：上齿固定在上颌，开口裁切出更多牙列；仍是程序化口腔</figcaption>
+      </figure>
+    </div>
+    <script type="module">
+      import { analyzeMouthStyle, drawMouth, wipeMouth } from '/src/services/face25d/runtime/mouth.ts'
+      import { DEFAULT_MOUTH_COLORS, deriveRig, sampleMouthLine } from '/src/services/face25d/rig.ts'
+      import { openTrack, sampleTrack, shapeTrack } from '/src/services/audio/openTrack.ts'
+      import { clamp, smooth } from '/src/services/face25d/math.ts'
+      import { luma, mixRgb, parseRgb, rgbCss } from '/src/services/face25d/pixels.ts'
+
+      const status = document.getElementById('status')
+      const PORTRAIT = '/lab-mouth/portrait.png'
+      const CROP = { x: 370, y: 270, w: 380, h: 350 }
+      const SCALE = 1.25
+
+      let img
+      try {
+        const response = await fetch(PORTRAIT)
+        if (!response.ok) throw new Error(`图片请求失败 (${response.status})`)
+        img = await createImageBitmap(await response.blob())
+      } catch (error) {
+        status.textContent = `图片载入失败：${error instanceof Error ? error.message : String(error)}`
+        throw error
+      }
+
+      const rest = document.createElement('canvas')
+      rest.width = img.width
+      rest.height = img.height
+      const restCtx = rest.getContext('2d', { willReadFrequently: true })
+      restCtx.drawImage(img, 0, 0)
+      const restPixels = restCtx.getImageData(0, 0, rest.width, rest.height)
+
+      // The same derivation the app uses, fed with this picture's eyes and mouth corners.
+      const mouthCorners = { left: { x: 528, y: 470 }, right: { x: 605, y: 444 } }
+      const eye = (cx, cy, rx, ry) => ({
+        opening: [
+          { x: cx - rx, y: cy },
+          { x: cx, y: cy - ry },
+          { x: cx + rx, y: cy },
+          { x: cx, y: cy + ry },
+        ],
+        iris: { cx, cy, rx: 17, ry: 17 },
+      })
+      const rig = deriveRig(
+        { eyes: [eye(460, 360, 38, 22), eye(594, 308, 35, 22)], brows: undefined, mouth: mouthCorners },
+        rest.width,
+        rest.height,
+        { line: sampleMouthLine(restPixels, mouthCorners) ?? DEFAULT_MOUTH_COLORS.line },
+      )
+      const mouth = rig.mouth
+      const half = Math.hypot(mouth.right.x - mouth.left.x, mouth.right.y - mouth.left.y) / 2
+
+      const wiped = document.createElement('canvas')
+      wiped.width = rest.width
+      wiped.height = rest.height
+      const wipedCtx = wiped.getContext('2d', { willReadFrequently: true })
+      wipedCtx.drawImage(rest, 0, 0)
+      const wipedPixels = wipedCtx.getImageData(0, 0, rest.width, rest.height)
+      wipeMouth(wipedPixels, mouth)
+      wipedCtx.putImageData(wipedPixels, 0, 0)
+
+      const style = analyzeMouthStyle(restPixels, mouth)
+
+      // ── The app's drawMouth, copied so only the teeth layer differs ────────
+      const rgba = (rgb, a) => `rgba(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])}, ${clamp(a, 0, 1)})`
+      const evalCubic = (p0, p1, p2, p3, t) => {
+        const mt = 1 - t
+        return mt * mt * mt * p0 + 3 * mt * mt * t * p1 + 3 * mt * t * t * p2 + t * t * t * p3
+      }
+      function lowerLipCurveY(u, w, h, up, roundCtrl) {
+        const s = clamp(u / Math.max(1e-4, w), -1, 1)
+        let t = (1 - s) * 0.5
+        for (let iter = 0; iter < 2; iter++) {
+          const mt = 1 - t
+          const x = mt * mt * mt + 3 * mt * mt * t * roundCtrl - 3 * mt * t * t * roundCtrl - t * t * t
+          const dx = -3 * mt * mt + 3 * (mt * mt - 2 * mt * t) * roundCtrl - 3 * (2 * mt * t - t * t) * roundCtrl - 3 * t * t
+          if (Math.abs(dx) > 1e-4) t = clamp(t - (x - s) / dx, 0, 1)
+        }
+        return evalCubic(-up, h * 1.18, h * 1.18, -up, t)
+      }
+      function upperLipShape(halfCorners, h, lift, up, smile, spread) {
+        const openArch = Math.max(lift * 1.4, h * 0.24, halfCorners * 0.085)
+        const bowArch = openArch * (1 - 0.52 * smile) * (1 + 0.08 * Math.max(0, spread))
+        const dip = Math.max(lift * 0.3, halfCorners * 0.032) * (1 - 0.72 * smile)
+        const centerBase = -up * 0.14
+        return {
+          peakY: centerBase - bowArch,
+          midY: centerBase - bowArch + dip,
+          sideY: -up * 0.6 - bowArch * 0.68,
+        }
+      }
+      function drawTaperedCurve(g, points, widthAt, color, alphaAt) {
+        if (points.length < 2) return
+        g.save()
+        g.lineCap = 'round'
+        g.lineJoin = 'round'
+        for (let i = 0; i < points.length - 1; i++) {
+          const u01 = (i + 0.5) / (points.length - 1)
+          const lw = widthAt(u01)
+          const a = alphaAt(u01)
+          if (lw <= 0.15 || a <= 0.01) continue
+          g.beginPath()
+          g.moveTo(points[i].x, points[i].y)
+          g.lineTo(points[i + 1].x, points[i + 1].y)
+          g.strokeStyle = rgba(color, a)
+          g.lineWidth = lw
+          g.stroke()
+        }
+        g.restore()
+      }
+
+      /**
+       * The teeth as their own layer: a band fixed to the face, hanging from far
+       * above the lip line down to a fixed bottom edge. The opening clips it, so
+       * a wider mouth shows more cavity under the same teeth instead of moving them.
+       */
+      function drawTeethLayer(g, teethW, teethDrop, teethRgb, deepRgb, ul) {
+        const archTop = ul.peakY - 40
+        const archCenterY = teethDrop
+        const archSideY = teethDrop * 0.2
+        const teethPath = new Path2D()
+        teethPath.moveTo(-teethW, archTop)
+        teethPath.lineTo(teethW, archTop)
+        teethPath.lineTo(teethW, archSideY)
+        teethPath.bezierCurveTo(teethW * 0.64, archCenterY * 0.88 + archSideY * 0.12, teethW * 0.28, archCenterY, 0, archCenterY)
+        teethPath.bezierCurveTo(-teethW * 0.28, archCenterY, -teethW * 0.64, archCenterY * 0.88 + archSideY * 0.12, -teethW, archSideY)
+        teethPath.closePath()
+
+        // A continuous, gently arched enamel surface keeps small openings from
+        // turning into a row of square blocks.
+        const enamel = mixRgb(teethRgb, [255, 255, 252], 0.3)
+        const enamelShade = mixRgb(teethRgb, deepRgb, 0.1)
+        const tShade = g.createLinearGradient(0, ul.peakY - 2, 0, archCenterY + 1)
+        tShade.addColorStop(0, rgbCss(enamelShade))
+        tShade.addColorStop(0.2, rgbCss(enamel))
+        tShade.addColorStop(0.72, rgbCss(teethRgb))
+        tShade.addColorStop(1, rgbCss(enamelShade))
+        g.fillStyle = tShade
+        g.fill(teethPath)
+
+        if (teethDrop > 3.4) {
+          // The row stays connected, but these five tapered seams make the
+          // six front teeth readable at the page's normal zoom.
+          g.save()
+          g.lineCap = 'round'
+          g.lineWidth = Math.max(1.25, teethW * 0.038)
+          for (const frac of [-0.68, -0.39, 0, 0.39, 0.68]) {
+            const tx = teethW * frac
+            const startY = ul.midY + 0.25
+            const endY = archCenterY - 0.25
+            const seam = g.createLinearGradient(tx, startY, tx, endY)
+            const seamTone = mixRgb(teethRgb, deepRgb, 0.72)
+            seam.addColorStop(0, rgba(seamTone, 0.2))
+            seam.addColorStop(0.24, rgba(seamTone, 0.72))
+            seam.addColorStop(0.78, rgba(seamTone, 0.62))
+            seam.addColorStop(1, rgba(seamTone, 0.16))
+            g.strokeStyle = seam
+            g.beginPath()
+            g.moveTo(tx, startY)
+            g.quadraticCurveTo(tx * 0.98, (startY + endY) * 0.55, tx * 0.93, endY)
+            g.stroke()
+          }
+          g.restore()
+        }
+      }
+
+      function drawMouthLayered(g, open, spread) {
+        const { left, right, range, colors } = mouth
+        const o = clamp(open, 0, 1)
+        const sp = clamp(spread, -1, 1)
+        const halfCorners = half
+        const mix = ([a, b]) => a + (b - a) * o
+
+        const wideRest = halfCorners * 0.88
+        const wideOpen = halfCorners * (0.82 + 0.08 * Math.max(0, sp))
+        const rawW = wideRest + (wideOpen - wideRest) * o
+        const w = clamp(rawW * (1 + 0.1 * sp) * (1 - 0.18 * Math.max(0, -sp)), halfCorners * 0.56, halfCorners + 2)
+        const fullLipScale = 1 - 0.18 * style.lipPresence
+        const h = Math.max(1.4, mix(range.h) * (1 - 0.08 * sp) * fullLipScale)
+        const lift = mix(range.lift) * (1 + 0.08 * Math.max(0, sp))
+        const up = 0
+        const roundCtrl = 0.8 - 0.1 * Math.max(0, -sp)
+
+        const lineRgb = parseRgb(colors.line) ?? [105, 66, 66]
+        const deepRgb = parseRgb(colors.deep) ?? [92, 30, 42]
+        const innerRgb = parseRgb(colors.inner) ?? [150, 56, 68]
+        const tongueRaw = parseRgb(colors.tongue) ?? [232, 126, 136]
+        const teethRaw = parseRgb(colors.teeth) ?? [255, 252, 250]
+        const roofRgb = mixRgb(deepRgb, [18, 6, 10], 0.6)
+        const skinLuma = luma(style.skin[0], style.skin[1], style.skin[2])
+        const lightScale = clamp(skinLuma / 215, 0.64, 0.98)
+        const warmIvory = mixRgb(style.skin, [252, 242, 232], 0.68)
+        const teethBase = mixRgb(teethRaw, warmIvory, 0.36)
+        const teethRgb = [teethBase[0] * lightScale, teethBase[1] * lightScale * 0.985, teethBase[2] * lightScale * 0.965]
+        const tongueRgb = mixRgb(mixRgb(tongueRaw, deepRgb, 0.4), style.lowerLip, 0.2 * style.lipPresence)
+
+        const isBareChibi = style.lipPresence < 0.08 && halfCorners < range.h[1] * 0.85
+        const lipVis = isBareChibi ? 0.24 : Math.max(0.82, style.lipPresence)
+        const roseBase = mixRgb(innerRgb, [196, 108, 106], 0.72)
+        const synthLower = mixRgb(style.skin, roseBase, 0.42)
+        const synthUpper = mixRgb(style.skin, mixRgb(roseBase, lineRgb, 0.22), 0.56)
+        const lowerLipTone = style.lipPresence > 0.35 ? mixRgb(style.lowerLip, synthLower, 0.25) : synthLower
+        const upperLipTone = style.lipPresence > 0.35 ? mixRgb(mixRgb(style.upperLip, lowerLipTone, 0.3), synthUpper, 0.35) : synthUpper
+        const shadowColor = mixRgb(style.skin, [76, 42, 40], 0.48)
+
+        const ul = upperLipShape(halfCorners, h, lift, up, 0, sp)
+
+        g.save()
+        g.translate((left.x + right.x) / 2, (left.y + right.y) / 2)
+        g.rotate(Math.atan2(right.y - left.y, right.x - left.x))
+
+        const traceUpper = (p) => {
+          p.moveTo(-w, -up)
+          p.bezierCurveTo(-w * 0.72, ul.sideY, -w * 0.34, ul.peakY, 0, ul.midY)
+          p.bezierCurveTo(w * 0.34, ul.peakY, w * 0.72, ul.sideY, w, -up)
+        }
+
+        const openPath = new Path2D()
+        traceUpper(openPath)
+        openPath.bezierCurveTo(w * roundCtrl, h * 1.18, -w * roundCtrl, h * 1.18, -w, -up)
+        openPath.closePath()
+
+        const lowerBand = Math.max(6.5, halfCorners * (0.24 + 0.14 * lipVis))
+        const upperBand = Math.max(6, halfCorners * (0.2 + 0.1 * lipVis))
+        g.save()
+
+        const cornerR = Math.max(3, halfCorners * 0.14)
+        const cornerDimpleA = (0.11 + 0.1 * lipVis) * (0.45 + 0.55 * o)
+        for (const side of [-1, 1]) {
+          const cGrad = g.createRadialGradient(side * w, -up, 0, side * w, -up, cornerR)
+          cGrad.addColorStop(0, rgba(shadowColor, cornerDimpleA))
+          cGrad.addColorStop(1, rgba(shadowColor, 0))
+          g.fillStyle = cGrad
+          g.beginPath()
+          g.arc(side * w, -up, cornerR, 0, Math.PI * 2)
+          g.fill()
+        }
+
+        const shadowDrop = h * 0.94 + lowerBand * 0.92
+        const chinGrad = g.createRadialGradient(0, shadowDrop, w * 0.08, 0, shadowDrop, w * 0.74)
+        chinGrad.addColorStop(0, rgba(shadowColor, (0.1 + 0.16 * lipVis) * (0.45 + 0.55 * o)))
+        chinGrad.addColorStop(1, rgba(shadowColor, 0))
+        g.fillStyle = chinGrad
+        g.beginPath()
+        g.ellipse(0, shadowDrop, w * 0.74, Math.max(2.5, lowerBand * 0.48), 0, 0, Math.PI * 2)
+        g.fill()
+
+        if (style.lowerLipPatch && style.lipPresence > 0.12) {
+          const patch = style.lowerLipPatch
+          const patchAlpha = clamp((style.lipPresence - 0.12) / 0.32, 0, 1)
+          const slices = 18
+          const sliceW = patch.width / slices
+          const targetSpan = Math.max(w, halfCorners * 0.92) * 2 * (style.lowerLipPatchHalfW / Math.max(1, halfCorners))
+          const destSliceW = targetSpan / slices
+          g.globalAlpha = patchAlpha
+          for (let i = 0; i < slices; i++) {
+            const uMid = ((i + 0.5) / slices - 0.5) * targetSpan
+            const yAnchor = Math.abs(uMid) <= w ? lowerLipCurveY(uMid, w, h, up, roundCtrl) : -up
+            g.drawImage(patch, i * sliceW, 0, sliceW + 0.5, patch.height, uMid - destSliceW * 0.52, yAnchor - 1.5, destSliceW * 1.05, patch.height)
+          }
+          g.globalAlpha = 1
+        }
+
+        const lowerFleshAlpha = (0.42 + 0.3 * lipVis) * (style.lowerLipPatch ? 0.52 : 1)
+        const lipPath = new Path2D()
+        lipPath.moveTo(-w * 0.98, -up)
+        lipPath.bezierCurveTo(-w * roundCtrl, h * 1.18, w * roundCtrl, h * 1.18, w * 0.98, -up)
+        lipPath.bezierCurveTo(w * 0.7, h * 1.18 + lowerBand, -w * 0.7, h * 1.18 + lowerBand, -w * 0.98, -up)
+        lipPath.closePath()
+        const lipGrad = g.createLinearGradient(0, h * 0.74, 0, h * 0.98 + lowerBand)
+        lipGrad.addColorStop(0, rgba(lowerLipTone, lowerFleshAlpha))
+        lipGrad.addColorStop(0.52, rgba(lowerLipTone, lowerFleshAlpha * 0.72))
+        lipGrad.addColorStop(0.84, rgba(mixRgb(lowerLipTone, shadowColor, 0.35), lowerFleshAlpha * 0.36))
+        lipGrad.addColorStop(1, rgba(lowerLipTone, 0))
+        g.fillStyle = lipGrad
+        g.fill(lipPath)
+
+        if (!isBareChibi) {
+          const hiY = h * 0.96 + lowerBand * 0.36
+          const hiAlpha = 0.3 + 0.16 * lipVis
+          const hiGrad = g.createRadialGradient(0, hiY, 0, 0, hiY, w * 0.44)
+          hiGrad.addColorStop(0, rgba([255, 250, 246], hiAlpha))
+          hiGrad.addColorStop(0.38, rgba([255, 248, 244], hiAlpha * 0.55))
+          hiGrad.addColorStop(1, rgba([255, 248, 244], 0))
+          g.fillStyle = hiGrad
+          g.beginPath()
+          g.ellipse(0, hiY, w * 0.44, Math.max(2, lowerBand * 0.3), 0, 0, Math.PI * 2)
+          g.fill()
+        }
+
+        const upFleshAlpha = (0.58 + 0.26 * lipVis) * (1 - 0.25 * style.lipPresence)
+        if (upFleshAlpha > 0.04) {
+          const bowPeak = ul.peakY - upperBand * 1.02
+          const bowMid = ul.midY - upperBand * 0.68
+          const upLip = new Path2D()
+          traceUpper(upLip)
+          upLip.bezierCurveTo(w * 0.62, ul.sideY - upperBand * 0.42, w * 0.3, bowPeak, 0, bowMid)
+          upLip.bezierCurveTo(-w * 0.3, bowPeak, -w * 0.62, ul.sideY - upperBand * 0.42, -w, -up)
+          upLip.closePath()
+          const upGrad = g.createLinearGradient(0, bowPeak, 0, -up)
+          upGrad.addColorStop(0, rgba(upperLipTone, 0))
+          upGrad.addColorStop(0.28, rgba(upperLipTone, upFleshAlpha * 0.72))
+          upGrad.addColorStop(0.76, rgba(upperLipTone, upFleshAlpha))
+          upGrad.addColorStop(1, rgba(mixRgb(upperLipTone, shadowColor, 0.26), upFleshAlpha))
+          g.fillStyle = upGrad
+          g.fill(upLip)
+
+          if (!isBareChibi) {
+            const bowHi = g.createRadialGradient(0, bowMid, 0, 0, bowMid, w * 0.3)
+            bowHi.addColorStop(0, rgba([255, 250, 246], 0.24 * lipVis))
+            bowHi.addColorStop(1, rgba([255, 250, 246], 0))
+            g.fillStyle = bowHi
+            g.beginPath()
+            g.ellipse(0, bowMid, w * 0.3, Math.max(1.3, upperBand * 0.24), 0, 0, Math.PI * 2)
+            g.fill()
+          }
+        }
+        g.restore()
+
+        const cavityGrad = g.createLinearGradient(0, ul.peakY, 0, h)
+        cavityGrad.addColorStop(0, rgbCss(roofRgb))
+        cavityGrad.addColorStop(0.5, rgbCss(deepRgb))
+        cavityGrad.addColorStop(1, rgbCss(mixRgb(innerRgb, deepRgb, 0.35)))
+        g.fillStyle = cavityGrad
+        g.fill(openPath)
+
+        g.save()
+        g.clip(openPath)
+
+        const cornerShade = g.createLinearGradient(-w, 0, w, 0)
+        cornerShade.addColorStop(0, rgba(roofRgb, 0.78))
+        cornerShade.addColorStop(0.24, rgba(roofRgb, 0))
+        cornerShade.addColorStop(0.76, rgba(roofRgb, 0))
+        cornerShade.addColorStop(1, rgba(roofRgb, 0.78))
+        g.fillStyle = cornerShade
+        g.fillRect(-w - 2, ul.peakY - 4, w * 2 + 4, h - ul.peakY + 12)
+
+        const tongueAlpha = smooth(0.18, 0.52, o)
+        if (tongueAlpha > 0.01) {
+          g.save()
+          g.globalAlpha = tongueAlpha
+          const tW = w * 0.64
+          const tTop = h * (0.52 - 0.04 * o)
+          const tBot = h * 1.22
+          const tCy = h * 0.88
+          const tPath = new Path2D()
+          tPath.moveTo(-tW, tBot)
+          tPath.bezierCurveTo(-tW * 0.76, tTop, -tW * 0.22, tTop * 0.94, 0, tTop * 1.05)
+          tPath.bezierCurveTo(tW * 0.22, tTop * 0.94, tW * 0.76, tTop, tW, tBot)
+          tPath.closePath()
+          const tGrad = g.createRadialGradient(0, tCy, tW * 0.06, 0, tCy, Math.max(tW, h * 0.55))
+          tGrad.addColorStop(0, rgbCss(tongueRgb))
+          tGrad.addColorStop(0.58, rgbCss(mixRgb(tongueRgb, deepRgb, 0.52)))
+          tGrad.addColorStop(1, rgba(deepRgb, 0))
+          g.fillStyle = tGrad
+          g.fill(tPath)
+          g.restore()
+        }
+
+        const lowerTeethAlpha = smooth(0.72, 1, o) * 0.16
+        if (lowerTeethAlpha > 0.01 && h > 8) {
+          g.save()
+          g.globalAlpha = lowerTeethAlpha
+          const ltW = w * 0.56
+          const ltTop = h * 0.86
+          g.fillStyle = rgbCss(mixRgb(teethRgb, deepRgb, 0.62))
+          g.beginPath()
+          g.ellipse(0, ltTop + 4, ltW, Math.max(2, h * 0.16), 0, Math.PI, Math.PI * 2)
+          g.fill()
+          g.restore()
+        }
+
+        // Teeth layer: fixed width and height, so it never travels with the jaw.
+        const teethAlpha = smooth(0.28, 0.54, o) * clamp(0.88 + 0.08 * sp, 0.76, 0.98)
+        if (teethAlpha > 0.01 && h > 2.2) {
+          g.save()
+          g.globalAlpha = teethAlpha
+          const teethW = Math.min(w * 0.86, halfCorners * 0.76)
+          const teethDrop = clamp(halfCorners * 0.1, 3.6, Math.max(5.5, range.h[1] * 0.15))
+          drawTeethLayer(g, teethW, teethDrop, teethRgb, deepRgb, ul)
+          g.restore()
+        }
+
+        const rimTone = isBareChibi ? roofRgb : mixRgb(upperLipTone, roofRgb, 0.55)
+        g.strokeStyle = rgba(rimTone, isBareChibi ? 0.34 : 0.26)
+        g.lineWidth = Math.max(1.3, Math.min(2.6, h * 0.075))
+        g.lineJoin = 'round'
+        g.stroke(openPath)
+
+        g.restore()
+
+        const baseLineW = Math.max(1, range.h[1] / 21)
+        const upperPts = []
+        const steps = 16
+        for (let i = 0; i <= steps; i++) {
+          const u01 = i / steps
+          if (u01 <= 0.5) {
+            const t = u01 * 2
+            upperPts.push({ x: evalCubic(-w, -w * 0.72, -w * 0.34, 0, t), y: evalCubic(-up, ul.sideY, ul.peakY, ul.midY, t) })
+          } else {
+            const t = (u01 - 0.5) * 2
+            upperPts.push({ x: evalCubic(0, w * 0.34, w * 0.72, w, t), y: evalCubic(ul.midY, ul.peakY, ul.sideY, -up, t) })
+          }
+        }
+        const upperInk = isBareChibi ? mixRgb(lineRgb, roofRgb, 0.36) : mixRgb(roofRgb, upperLipTone, 0.45)
+        const upperMaxA = isBareChibi ? 0.88 : 0.3
+        drawTaperedCurve(
+          g,
+          upperPts,
+          (u01) => {
+            const edge = 1 - Math.abs(u01 * 2 - 1)
+            return baseLineW * (0.25 + (isBareChibi ? 0.72 : 0.38) * Math.sqrt(edge))
+          },
+          upperInk,
+          (u01) => {
+            const edge = 1 - Math.abs(u01 * 2 - 1)
+            return (isBareChibi ? 0.35 : 0.12) + (upperMaxA - (isBareChibi ? 0.35 : 0.12)) * Math.sqrt(edge)
+          },
+        )
+
+        const lowerLineStrength = isBareChibi ? 0.5 : 0.18 + 0.16 * (1 - lipVis)
+        const lowerPts = []
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps
+          lowerPts.push({ x: evalCubic(w, w * roundCtrl, -w * roundCtrl, -w, t), y: evalCubic(-up, h * 1.18, h * 1.18, -up, t) })
+        }
+        drawTaperedCurve(
+          g,
+          lowerPts,
+          (u01) => {
+            const center = Math.sin(u01 * Math.PI)
+            return baseLineW * (0.3 + 0.4 * center)
+          },
+          mixRgb(lineRgb, lowerLipTone, 0.45),
+          (u01) => {
+            const center = Math.sin(u01 * Math.PI)
+            return lowerLineStrength * center * center
+          },
+        )
+
+        g.restore()
+      }
+
+      function clipMouthWipe(paint) {
+        const cx = (mouth.left.x + mouth.right.x) / 2
+        const cy = (mouth.left.y + mouth.right.y) / 2
+        const dx = mouth.right.x - mouth.left.x
+        const dy = mouth.right.y - mouth.left.y
+        const rx = half + Math.max(10, half * 0.48)
+        const ry = Math.max(14, half * 0.64)
+        paint.beginPath()
+        paint.ellipse(cx, cy + ry * 0.22, rx, ry, Math.atan2(dy, dx), 0, Math.PI * 2)
+        paint.clip()
+      }
+
+      function composite(paint, open, spread, layered) {
+        const openStart = Math.min(0.02, mouth.shut * 0.4)
+        const openFull = Math.max(0.14, mouth.shut * 2.4)
+        const wipeAlpha = open > openStart ? smooth(openStart, openFull, open) : 0
+        if (wipeAlpha > 0) {
+          paint.save()
+          clipMouthWipe(paint)
+          paint.globalAlpha = wipeAlpha
+          paint.drawImage(wiped, 0, 0)
+          paint.restore()
+        }
+        if (open > openStart) {
+          const amount = clamp((open - openStart) / (1 - openStart), 0, 1)
+          paint.globalAlpha = smooth(openStart, openStart + 0.055, open)
+          if (layered) drawMouthLayered(paint, amount, spread)
+          else drawMouth(paint, mouth, amount, 0, 0, style, spread)
+          paint.globalAlpha = 1
+        }
+      }
+
+      function makePanel(id) {
+        const canvas = document.getElementById(id)
+        canvas.width = Math.round(CROP.w * SCALE)
+        canvas.height = Math.round(CROP.h * SCALE)
+        const ctx = canvas.getContext('2d')
+        const scratch = document.createElement('canvas')
+        scratch.width = rest.width
+        scratch.height = rest.height
+        const paint = scratch.getContext('2d')
+        return {
+          draw(open, spread, layered) {
+            paint.clearRect(0, 0, rest.width, rest.height)
+            paint.drawImage(rest, 0, 0)
+            composite(paint, open, spread, layered)
+            ctx.drawImage(scratch, CROP.x, CROP.y, CROP.w, CROP.h, 0, 0, canvas.width, canvas.height)
+          },
+        }
+      }
+      const nowPanel = makePanel('now')
+      const nextPanel = makePanel('next')
+
+      const ctx = new AudioContext()
+      let decoded
+      try {
+        const response = await fetch('/samples/speech.mp3')
+        if (!response.ok) throw new Error(`音频请求失败 (${response.status})`)
+        decoded = await ctx.decodeAudioData(await response.arrayBuffer())
+      } catch (error) {
+        status.textContent = `音频载入失败：${error instanceof Error ? error.message : String(error)}`
+        throw error
+      }
+      const mono = decoded.getChannelData(0)
+      const track = openTrack(mono, decoded.sampleRate)
+      const shape = shapeTrack(mono, decoded.sampleRate)
+      const audio = new Audio('/samples/speech.mp3')
+      const openSlider = document.getElementById('open')
+      const openValue = document.getElementById('openValue')
+      const spreadSlider = document.getElementById('spread')
+      const spreadValue = document.getElementById('spreadValue')
+      audio.addEventListener('ended', () => {
+        status.textContent = '播完了'
+      })
+
+      openSlider.addEventListener('input', () => {
+        openValue.value = `${openSlider.value}%`
+      })
+      spreadSlider.addEventListener('input', () => {
+        spreadValue.value = spreadSlider.value
+      })
+
+      function frame() {
+        const t = audio.currentTime
+        const playing = !audio.paused
+        const forced = window.__force
+        const open = forced ? forced.open : playing ? sampleTrack(track, t) : Number(openSlider.value) / 100
+        const spread = forced ? (forced.spread ?? 0) : playing ? sampleTrack(shape, t) : Number(spreadSlider.value) / 100
+        if (playing && !forced) {
+          const openPercent = Math.round(open * 100)
+          const spreadPercent = Math.round(spread * 100)
+          if (openSlider.value !== String(openPercent)) openSlider.value = String(openPercent)
+          if (openValue.value !== `${openPercent}%`) openValue.value = `${openPercent}%`
+          if (spreadSlider.value !== String(spreadPercent)) spreadSlider.value = String(spreadPercent)
+          if (spreadValue.value !== String(spreadPercent)) spreadValue.value = String(spreadPercent)
+        }
+        nowPanel.draw(open, spread, false)
+        nextPanel.draw(open, spread, true)
+        requestAnimationFrame(frame)
+      }
+      requestAnimationFrame(frame)
+
+      document.getElementById('play').addEventListener('click', async () => {
+        await ctx.resume()
+        audio.currentTime = 0
+        openSlider.value = '0'
+        openValue.value = '0%'
+        await audio.play()
+        status.textContent = '朗读中…'
+      })
+      document.getElementById('stop').addEventListener('click', () => {
+        audio.pause()
+        status.textContent = '已停止'
+      })
+      status.textContent = '图片和音频已载入'
+      window.__ready = true
+    </script>
+  </body>
+</html>
